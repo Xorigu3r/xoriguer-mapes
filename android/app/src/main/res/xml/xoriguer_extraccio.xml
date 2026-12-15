@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: núvol només xifrat i transferència de mòbil a mòbil. XoriguerAPKs/plantilla/llancament.py -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true">
+        <include domain="root" path="app_webview/" />
+        <include domain="file" path="." />
+        <include domain="database" path="." />
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="web/" />
+        <exclude domain="sharedpref" path="CapWebViewSettings.xml" />
+        <exclude domain="sharedpref" path="xoriguer_actualitza.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="root" path="app_webview/" />
+        <include domain="file" path="." />
+        <include domain="database" path="." />
+        <include domain="sharedpref" path="." />
+        <exclude domain="file" path="web/" />
+        <exclude domain="sharedpref" path="CapWebViewSettings.xml" />
+        <exclude domain="sharedpref" path="xoriguer_actualitza.xml" />
+    </device-transfer>
+</data-extraction-rules>

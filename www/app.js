@@ -1,0 +1,3204 @@
+// Xoriguer Mapes — app: mapa, cerca, ruta, navegació amb veu, radars i simulació.
+import * as maplibregl from './vendor/maplibre-gl.mjs';
+import { estil, posaEscuts, RUTA } from './estil.js';
+
+export const VERSIO = '0.8.0';
+const NAV = window.NAV, I18N = window.I18N;
+const T_ = (s, v) => I18N.t(s, v);
+const $ = (s) => document.querySelector(s);
+const VALHALLA = 'https://valhalla1.openstreetmap.de';
+/* ---------- Rutes i cerca sense connexió: Valhalla dins el mòbil (RutesPlugin) amb el paquet de la zona ---------- */
+const RUTES_URL = localStorage.getItem('xm.rutesProves') || 'https://xoriguer.dev/xoriguer-mapes/rutes.json';
+const instalRutes = () => { try { return JSON.parse(localStorage.getItem('xm.rutes') || '[]'); } catch { return []; } };
+const dinsBB = (b, [lon, lat]) => lon >= b[0] && lon <= b[2] && lat >= b[1] && lat <= b[3];
+const paquetRutes = (punts) => (NATIU ? instalRutes().find((p) => punts.every((x) => dinsBB(p.bounds, x))) : null);
+async function valhallaLocal(p, accio, c) {
+  let r;
+  try { r = await NP.rutes.ruta({ fitxer: p.tar, accio, json: JSON.stringify(c) }); }
+  catch (e) { const m = String(e?.message || e); throw Object.assign(new Error(m), { cos: m, local: true }); }
+  return JSON.parse(r.text);
+}
+/** Petició a Valhalla: al servidor i, si no hi ha connexió o no respon, al mòbil (si hi ha el paquet de la zona). */
+async function valhalla(accio, c, punts, ms = 25000) {
+  const p = paquetRutes(punts);
+  if (p && !navigator.onLine) return valhallaLocal(p, accio, c);
+  try { return await json(`${VALHALLA}/${accio}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(c) }, ms); }
+  catch (e) {
+    const st = +((/HTTP (\d+)/.exec(e?.message || '') || [])[1] || 0);
+    if (p && (!e.cos || st === 429 || st >= 500)) return valhallaLocal(p, accio, c);
+    throw e;
+  }
+}
+async function cercaLocal(q, c) {
+  // El paquet que cobreix on ets i, d'aquests, el més gran (amb Catalunya i Espanya, Salamanca només és a Espanya)
+  const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+  const p = instalRutes().filter((x) => x.cerca).sort((a, b) => ((dinsBB(b.bounds, [c.lng, c.lat]) ? 1 : 0) - (dinsBB(a.bounds, [c.lng, c.lat]) ? 1 : 0))
+    || area(b.bounds) - area(a.bounds))[0];
+  if (!p || !NP?.rutes) throw new Error('sense paquet');
+  const r = await NP.rutes.cerca({ fitxer: p.cerca, q, lon: c.lng, lat: c.lat, n: 8 });
+  return (r.llocs || []).map((l) => ({ nom: l.nom, lloc: l.lloc, lon: l.lon, lat: l.lat }));
+}
+const teCercaLocal = () => NATIU && instalRutes().some((x) => x.cerca);
+const LOC = () => ({ ca: 'ca-ES', es: 'es-ES', fr: 'fr-FR', en: 'en-GB', eu: 'eu-ES', gl: 'gl-ES' }[I18N.llengua] || 'ca-ES');
+
+/* ---------------------------------------- Ajustos ---------------------------------------- */
+const AJ_DEF = { silenci: false, parla: 'tot', veu: '', sortida: 'auto', ritme: 1, volum: 1, peatges: true, radars: true, aparca: true, mode: 'auto', idioma: '',
+  vehicle: 'cotxe', etiqueta: '', combustible: 'g95', asfalt: true, ferris: false, obres: true, gent: true, principals: true, estalvi: 'auto', avisVel: 'so', margeVel: 5, paraula: true, obreCotxe: true, whatsapp: false, waRespon: true, waAudios: true, consum: 6.5, consumKwh: 17, autonomia: 400, bateria: 80, alcada: '', pes: '', llarg: '',
+  descans: true, aparcaDesti: true, habitual: true, meteo: true };
+let AJ = { ...AJ_DEF };
+try { AJ = { ...AJ_DEF, ...JSON.parse(localStorage.getItem('xm.ajustos') || '{}') }; } catch {}
+const desaAj = () => localStorage.setItem('xm.ajustos', JSON.stringify(AJ));
+I18N.posa(AJ.idioma || localStorage.getItem('idioma') || '');
+document.documentElement.lang = I18N.llengua;
+I18N.tradueix(document.body);
+
+/* ---------------------------------------- Utilitats ---------------------------------------- */
+let toastT;
+function toast(t, ms = 3000) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, ms); }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function json(url, op = {}, ms = 15000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+  try { const r = await fetch(url, { ...op, signal: ac.signal }); if (!r.ok) throw Object.assign(new Error('HTTP ' + r.status), { cos: await r.text().catch(() => '') }); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+/** Text d'una web que no envia CORS (DGT, Servei Català de Trànsit): a l'APK, amb el client HTTP natiu de Capacitor; al
+ *  navegador, directament i, si no es pot, pel pont del servidor de proves (scripts/serve.mjs). */
+const respCotxe = new Map();
+window.__xmResp = (id, ok, t) => { const f = respCotxe.get(id); respCotxe.delete(id); if (f) f(ok, t); };
+async function text(url, ms = 30000) {
+  if (COTXE) {
+    const id = 'r' + Math.random().toString(36).slice(2);
+    return await new Promise((res, rej) => {
+      const t = setTimeout(() => { respCotxe.delete(id); rej(new Error('temps')); }, ms + 5000);
+      respCotxe.set(id, (ok, txt) => { clearTimeout(t); ok ? res(txt) : rej(new Error(txt || 'error')); });
+      window.XMCotxe.baixa(url, id, ms);
+    });
+  }
+  const H = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+  if (window.Capacitor?.isNativePlatform?.() && H) {
+    const r = await Promise.race([H.request({ url, method: 'GET', responseType: 'text', connectTimeout: ms, readTimeout: ms }),
+      new Promise((_, ko) => setTimeout(() => ko(new Error('temps')), ms + 3000))]);
+    if (r.status >= 400) throw new Error('HTTP ' + r.status);
+    return typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+  }
+  for (const u of [url, '/__pont?u=' + encodeURIComponent(url)]) {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
+    try { const r = await fetch(u, { signal: ac.signal }); if (r.ok) return await r.text(); } catch {} finally { clearTimeout(t); }
+  }
+  throw new Error('No es pot baixar ' + url);
+}
+const hora = (d) => d.toLocaleTimeString(LOC(), { hour: '2-digit', minute: '2-digit' });
+function durada(s) {
+  const m = Math.round(s / 60);
+  return m < 60 ? T_('{m} min', { m }) : T_('{h} h {m} min', { h: Math.floor(m / 60), m: m % 60 });
+}
+
+/* Elevació del sol (graus) per decidir dia o nit. */
+function sol(lat, lon, d = new Date()) {
+  const rad = Math.PI / 180, dia = (Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5;
+  const decl = -23.44 * Math.cos(rad * (360 / 365) * (dia + 10));
+  const h = (d.getUTCHours() + d.getUTCMinutes() / 60 + lon / 15 - 12) * 15;
+  return Math.asin(Math.sin(lat * rad) * Math.sin(decl * rad) + Math.cos(lat * rad) * Math.cos(decl * rad) * Math.cos(h * rad)) / rad;
+}
+
+/* ---------------------------------------- Fletxes ---------------------------------------- */
+const ANGLE = { straight: 0, 'slight right': 45, right: 90, 'sharp right': 135, 'slight left': -45, left: -90, 'sharp left': -135, uturn: 180 };
+function fletxa(mod, tipus, color = '#F6EFE2', gruix = 5) {
+  const st = `fill="none" stroke="${color}" stroke-width="${gruix}" stroke-linecap="round" stroke-linejoin="round"`;
+  const cap = (x, y, a) => {   // punta de fletxa a (x,y) mirant cap a l'angle a (graus, 0 = amunt)
+    const r = a * Math.PI / 180, dx = Math.sin(r), dy = -Math.cos(r), px = -dy, py = dx;
+    return `<path d="M${x + dx * 7} ${y + dy * 7} L${x + px * 7} ${y + py * 7} L${x - px * 7} ${y - py * 7}Z" fill="${color}"/>`;
+  };
+  if (tipus === 'arrive') return `<svg viewBox="0 0 48 48"><path d="M24 44s-12-13-12-22a12 12 0 0 1 24 0c0 9-12 22-12 22z" fill="${color}"/><circle cx="24" cy="22" r="5" fill="#27354A"/></svg>`;
+  const a = ANGLE[mod] ?? 0;
+  if (tipus === 'roundabout' || tipus === 'rotary') return rotondaApple(a, color);
+  return fletxaApple(a, color);
+}
+/* Rotonda com Apple Maps: anella apagada, el tros que es recorre (de l'entrada a la sortida, en el sentit de la
+   circulació, antihorari) en traç ple, i la sortida amb la punta ampla. viewBox 48×52, centre (24,24), radi 10. */
+function rotondaApple(a, color) {
+  const f = (v) => v.toFixed(1), R = 8.5, cx = 24, cy = 27;
+  const pt = (g, r = R) => [cx + r * Math.sin(g * Math.PI / 180), cy - r * Math.cos(g * Math.PI / 180)];
+  const st = `fill="none" stroke="${color}" stroke-width="5.5" stroke-linecap="butt" stroke-linejoin="round"`;
+  // de baix (180°) girant en sentit antihorari fins a l'angle de sortida (a: 0 recte, 90 dreta, -90 esquerra...)
+  const fi = ((a % 360) + 360) % 360, recorregut = (180 - fi + 360) % 360 || 360;
+  const [x0, y0] = pt(180), [x1, y1] = pt(fi), [x2, y2] = pt(fi, R + 6);
+  const gran = recorregut > 180 ? 1 : 0;
+  const dx = Math.sin(fi * Math.PI / 180), dy = -Math.cos(fi * Math.PI / 180), px = -dy, py = dx;
+  const punta = `<path d="M${f(x2 + dx * 9.5)} ${f(y2 + dy * 9.5)} L${f(x2 + px * 8.5)} ${f(y2 + py * 8.5)} L${f(x2 - px * 8.5)} ${f(y2 - py * 8.5)}Z" fill="${color}" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+  return `<svg viewBox="0 0 48 52"><circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="${color}" stroke-opacity=".35" stroke-width="4.5"/>`
+    + `<path d="M${cx} 51 V${f(y0)} A${R} ${R} 0 ${gran} 0 ${f(x1)} ${f(y1)} L${f(x2)} ${f(y2)}" ${st}/>${punta}</svg>`;
+}
+/* Fletxa amb el dibuix d'Apple Maps: tija gruixuda, punta triangular ampla i corba suau als girs (viewBox 48×52).
+   a: angle en graus (0 recte, ±45 lleuger, ±90 gir, ±135 tancat, 180 mitja volta). */
+function fletxaApple(a, color) {
+  const st = `fill="none" stroke="${color}" stroke-width="6.5" stroke-linejoin="round"`;
+  const punta = (x, y, dx, dy, llarg = 13, ample = 11.5) => {   // base centrada a (x,y), mirant cap a (dx,dy)
+    const px = -dy, py = dx, f = (v) => v.toFixed(1);
+    return `<path d="M${f(x + dx * llarg)} ${f(y + dy * llarg)} L${f(x + px * ample)} ${f(y + py * ample)} L${f(x - px * ample)} ${f(y - py * ample)}Z" fill="${color}" stroke="${color}" stroke-width="2" stroke-linejoin="round"/>`;
+  };
+  const svg = (dins) => `<svg viewBox="0 0 48 52">${dins}</svg>`;
+  if (a === 180) return svg(`<path d="M31 51 V22 A7 7 0 0 0 17 22 V30" ${st}/>${punta(17, 29, 0, 1)}`);
+  const s = Math.sign(a), b = Math.abs(a), k = Math.SQRT1_2;
+  if (b === 0) return svg(`<path d="M24 51 V19" ${st}/>${punta(24, 20, 0, -1, 15, 12)}`);
+  if (b === 45) { const x0 = 24 - s * 7; return svg(`<path d="M${x0} 51 V36 Q${x0} 28 ${x0 + s * 11} 17" ${st}/>${punta(x0 + s * 10.3, 17.7, s * k, -k)}`); }
+  if (b === 90) { const x0 = 24 - s * 10; return svg(`<path d="M${x0} 51 V32 Q${x0} 20 ${x0 + s * 12} 20" ${st}/>${punta(x0 + s * 11, 20, s, 0)}`); }
+  const x0 = 24 - s * 9;   // 135: tancat, torna enrere
+  return svg(`<path d="M${x0} 51 V18 Q${x0} 12 ${x0 + s * 12} 24" ${st}/>${punta(x0 + s * 11.3, 23.3, s * k, k)}`);
+}
+/** Fletxa d'un carril amb totes les direccions que permet: la que cal fer servir en clar i la resta apagades. */
+const DIR_CARRIL = { none: 'straight', 'slight_right': 'slight right', 'slight_left': 'slight left', 'sharp_right': 'sharp right', 'sharp_left': 'sharp left' };
+function carrilSvg(l) {
+  const dirs = (l.dir.length ? l.dir : ['straight']).map((d) => DIR_CARRIL[d] || d);
+  const usa = l.bo ? (DIR_CARRIL[l.usa] || l.usa || dirs[0]) : '';
+  const dins = (d, color) => fletxaApple(ANGLE[d] ?? 0, color).replace(/^<svg[^>]*>|<\/svg>$/g, '');
+  const apagat = '#7C8387';
+  return `<svg viewBox="0 0 48 52">${dirs.filter((d) => d !== usa).map((d) => dins(d, apagat)).join('')}${usa ? dins(usa, '#FFFFFF') : ''}</svg>`;
+}
+const iconaPas = (p, color) => fletxa(p.tipus === 'off ramp' || p.tipus === 'fork' ? (p.mod || 'slight right') : p.mod, p.tipus, color);
+
+/* ---------------------------------------- Mapa ---------------------------------------- */
+let modeMapa = 'dia';
+function modeAra(c) {
+  if (AJ.mode !== 'auto') return AJ.mode;
+  return sol(c.lat, c.lng) < -3 ? 'nit' : 'dia';
+}
+/* ------------------------- Mapes sense connexió i lletres desades -------------------------
+   Les tessel·les passen pel protocol xt://: primer els paquets .pmtiles baixats al mòbil (els mateixos de Xoriguer Radars:
+   esquema OpenMapTiles, com OpenFreeMap) i, si no n'hi ha, internet. Les lletres del mapa (xc://) es desen el primer cop. */
+const TJ_URL = 'https://tiles.openfreemap.org/planet';
+let plantP = null, paquets = [];
+function plantillaTesseles() {
+  plantP ||= json(TJ_URL, {}, 4000).then((tj) => { localStorage.setItem('xm.tesseles', tj.tiles[0]); return tj.tiles[0]; })
+    .catch((e) => { const v = localStorage.getItem('xm.tesseles'); if (v) return v; plantP = null; throw e; });
+  return plantP;
+}
+async function tessellaPaquet(z, x, y) {
+  if (!paquets.length) return null;
+  const n = 2 ** z, lon = ((x + 0.5) / n) * 360 - 180, lat = Math.atan(Math.sinh(Math.PI * (1 - (2 * (y + 0.5)) / n))) * 180 / Math.PI;
+  for (const p of paquets) {
+    const [w, s, e, nn] = p.bounds;
+    if (lon < w || lon > e || lat < s || lat > nn) continue;
+    try { const r = await p.pm.getZxy(z, x, y); if (r && r.data) return r.data; } catch (err) { console.warn('Paquet', p.id, err); }
+  }
+  return null;
+}
+maplibregl.addProtocol('xt', async (params, ac) => {
+  const [z, x, y] = params.url.slice('xt://'.length).split('/').map(Number);
+  const dePaquet = await tessellaPaquet(z, x, y);
+  if (dePaquet) return { data: dePaquet };
+  const t = await plantillaTesseles();
+  const r = await fetch(t.replace('{z}', z).replace('{x}', x).replace('{y}', y), { signal: ac.signal });
+  if (r.status === 204 || r.status === 404) return { data: new ArrayBuffer(0) };   // mar
+  if (!r.ok) throw new Error('Tessel·la ' + r.status);
+  return { data: await r.arrayBuffer() };
+});
+maplibregl.addProtocol('xc', async (params, ac) => {
+  const url = 'https://' + params.url.slice('xc://'.length);
+  const c = await caches.open('xm-lletres').catch(() => null);
+  const desat = c && (await c.match(url));
+  if (desat) return { data: await desat.arrayBuffer() };
+  const r = await fetch(url, { signal: ac.signal });
+  if (!r.ok) throw new Error('Lletra ' + r.status);
+  const buf = await r.arrayBuffer();
+  c?.put(url, new Response(buf.slice(0))).catch(() => {});
+  return { data: buf };
+});
+function estilX(m, ll) {
+  const e = estil(m, ll), o = e.sources.omt;
+  e.sources.omt = { type: 'vector', tiles: ['xt://{z}/{x}/{y}'], minzoom: 0, maxzoom: 14, attribution: o.attribution };
+  if (e.glyphs) e.glyphs = e.glyphs.replace('https://', 'xc://');
+  return e;
+}
+
+const centreInicial = (() => { try { return JSON.parse(localStorage.getItem('xm.centre')) || [2.17, 41.39]; } catch { return [2.17, 41.39]; } })();
+modeMapa = modeAra({ lng: centreInicial[0], lat: centreInicial[1] });
+const map = new maplibregl.Map({
+  container: 'mapa', style: estilX(modeMapa, I18N.llengua), center: centreInicial, zoom: 12,
+  attributionControl: { compact: true }, fadeDuration: 0, pitchWithRotate: true, maxPitch: 65,
+});
+map.on('styleimagemissing', () => posaEscuts(map));
+map.on('style.load', () => { posaEscuts(map); capes(); capaSatelit(); if (nav) llocsMapa(false); });
+map.on('moveend', () => { const c = map.getCenter(); localStorage.setItem('xm.centre', JSON.stringify([+c.lng.toFixed(5), +c.lat.toFixed(5)])); });
+setInterval(() => { const m = modeAra(map.getCenter()); if (m !== modeMapa) { modeMapa = m; map.setStyle(estilX(m, I18N.llengua)); } }, 60000);
+
+const buit = { type: 'FeatureCollection', features: [] };
+let geoRuta = buit, geoRadars = buit, geoAlt = buit, geoAvisos = buit, geoTransit = buit;
+/* Satèl·lit (com «Satèl·lit» d'Apple Maps): ortofoto del PNOA (IGN, CC BY 4.0) a Espanya i Esri a la resta, sota les
+   carreteres i els noms; i edificis en relleu quan el mapa està inclinat (navegant). */
+let satelit = localStorage.getItem('xm.satelit') === '1';
+function capaSatelit() {
+  if (!map.getSource('sat-mon')) map.addSource('sat-mon', { type: 'raster', tileSize: 256, maxzoom: 19, attribution: 'Imatges © Esri',
+    tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'] });
+  if (!map.getSource('sat-es')) map.addSource('sat-es', { type: 'raster', tileSize: 256, maxzoom: 19, bounds: [-9.5, 35.8, 4.5, 43.9], attribution: 'PNOA © IGN',
+    tiles: ['https://www.ign.es/wmts/pnoa-ma?layer=OI.OrthoimageCoverage&style=default&tilematrixset=GoogleMapsCompatible&Service=WMTS&Request=GetTile&Version=1.0.0&Format=image/jpeg&TileMatrix={z}&TileCol={x}&TileRow={y}'] });
+  const primera = map.getStyle().layers.find((l) => l.type === 'line' || l.type === 'symbol')?.id;
+  for (const id of ['sat-mon', 'sat-es']) if (!map.getLayer(id)) map.addLayer({ id, type: 'raster', source: id, layout: { visibility: 'none' } }, primera);
+  for (const id of ['sat-mon', 'sat-es']) map.setLayoutProperty(id, 'visibility', satelit ? 'visible' : 'none');
+  if (map.getLayer('edifici')) map.setLayoutProperty('edifici', 'visibility', satelit ? 'none' : 'visible');
+  $('#b-capa').classList.toggle('on', satelit);
+  // Edificis en relleu: a partir del zoom 15, i només inclinat (de dalt estant no es noten i gasten)
+  const fosc = modeMapa === 'nit';
+  if (!map.getLayer('edificis-3d') && map.getSource('omt')) map.addLayer({ id: 'edificis-3d', type: 'fill-extrusion', source: 'omt', 'source-layer': 'building', minzoom: 15,
+    paint: { 'fill-extrusion-color': fosc ? '#3B4352' : '#D9D5CE', 'fill-extrusion-opacity': 0.85,
+      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0] } }, primera3d());
+  if (map.getLayer('edificis-3d')) map.setLayoutProperty('edificis-3d', 'visibility', AJ.edificis3d !== false && !satelit && !estalvi() && map.getPitch() > 20 ? 'visible' : 'none');
+}
+const primera3d = () => map.getLayer('ruta-vora') ? 'ruta-vora' : map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
+map.on('pitchend', () => { if (map.getLayer('edificis-3d')) map.setLayoutProperty('edificis-3d', 'visibility', AJ.edificis3d !== false && !satelit && !estalvi() && map.getPitch() > 20 ? 'visible' : 'none'); });
+$('#b-capa').addEventListener('click', () => {
+  satelit = !satelit; localStorage.setItem('xm.satelit', satelit ? '1' : '0'); capaSatelit();
+  toast(satelit ? T_('Satèl·lit') : T_('Mapa'), 1500);
+});
+/* -------------------- «Evita aquest carrer»: mantenir premuda la línia de la ruta (navegant o a la previsió) -------------------- */
+let premRt = null, premRtPt = null;
+const tocaRuta = (pt) => map.queryRenderedFeatures([[pt.x - 14, pt.y - 14], [pt.x + 14, pt.y + 14]], { layers: ['ruta', 'ruta-vora'].filter((l) => map.getLayer(l)) }).length > 0;
+function premutRuta(pt) {
+  const rt = nav?.rt || prev?.rt;
+  if (!rt) return;
+  const f = map.queryRenderedFeatures([[pt.x - 14, pt.y - 14], [pt.x + 14, pt.y + 14]], { layers: ['ruta', 'ruta-vora'].filter((l) => map.getLayer(l)) });
+  if (!f.length) return;
+  const ll = map.unproject(pt), pr = NAV.progres(rt, [ll.lng, ll.lat]);
+  const ps = rt.passos[NAV.pasActual(rt, pr.al)], via = ((ps?.nom || '').split(';')[0] || (ps?.ref || '').split(';')[0] || '').trim();
+  const q = NAV.puntA(rt, pr.al).pt;
+  proposta({ titol: T_('Vols evitar aquest carrer?'), nom: via || T_('Aquest tros de la ruta'), det: T_('Buscaré un camí que no hi passi.'), si: T_('Evita\'l'), ms: 15000,
+    fer: async () => {
+      const x = { id: 'evita' + Date.now(), lat: q[1], lon: q[0] };
+      if (nav) { nav.exclou.push(x); await recalcula(posActual(), true, () => via ? T_('Busco un camí sense passar per {v}.', { v: via }) : T_('Busco un altre camí.')); if (nav?.rt.senseEvitar) toast(T_('No hi ha cap altre camí: no es pot evitar.'), 5000); }
+      else if (prev) { prev.exclou.push(x); prev.triat = false; await recalculaPrev(); }
+    } });
+}
+const canvas = map.getCanvasContainer();
+canvas.addEventListener('touchstart', (e) => {
+  clearTimeout(premRt);
+  if (e.touches.length !== 1 || !(nav || prev)) return;
+  const r = canvas.getBoundingClientRect(), t = e.touches[0];
+  premRtPt = { x: t.clientX - r.left, y: t.clientY - r.top };
+  premRt = setTimeout(() => premutRuta(premRtPt), 650);
+}, { passive: true });
+canvas.addEventListener('touchmove', (e) => { const r = canvas.getBoundingClientRect(), t = e.touches[0]; if (premRtPt && Math.hypot(t.clientX - r.left - premRtPt.x, t.clientY - r.top - premRtPt.y) > 12) clearTimeout(premRt); }, { passive: true });
+canvas.addEventListener('touchend', () => clearTimeout(premRt), { passive: true });
+map.on('contextmenu', (e) => { if (nav || prev) premutRuta(e.point); });   // ratolí: botó dret
+
+/* -------------------- Mode estalvi de bateria -------------------- */
+let bateria = null;   // { nivell 0-1, carrega }
+navigator.getBattery?.().then((b) => {
+  const f = () => { const abans = estalvi(); bateria = { nivell: b.level, carrega: b.charging }; if (abans !== estalvi()) { if (map.isStyleLoaded()) capaSatelit(); if (nav && estalvi()) toast(T_('Bateria baixa: mode estalvi.'), 4000); } };
+  f(); b.addEventListener('levelchange', f); b.addEventListener('chargingchange', f);
+}).catch(() => {});
+function estalvi() {
+  if (AJ.estalvi === 'sempre') return true;
+  if (AJ.estalvi === 'mai') return false;
+  return !!bateria && !bateria.carrega && bateria.nivell <= 0.2;
+}
+function capes() {
+  if (!map.getSource('ruta')) map.addSource('ruta', { type: 'geojson', data: geoRuta });
+  if (!map.getSource('radars')) map.addSource('radars', { type: 'geojson', data: geoRadars });
+  if (!map.getSource('rutes-alt')) map.addSource('rutes-alt', { type: 'geojson', data: geoAlt });
+  if (!map.getSource('avisos')) map.addSource('avisos', { type: 'geojson', data: geoAvisos });
+  const abans = map.getLayer('nom-aigua') ? 'nom-aigua' : undefined;
+  // Rutes alternatives (com Apple Maps: blau clar, i es poden tocar per triar-les)
+  if (!map.getLayer('alt-vora')) map.addLayer({ id: 'alt-vora', type: 'line', source: 'rutes-alt', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': RUTA.altVora, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 5, 12, 9, 18, 22] } }, abans);
+  if (!map.getLayer('alt')) map.addLayer({ id: 'alt', type: 'line', source: 'rutes-alt', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': RUTA.alternativa, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 3.5, 12, 6.5, 18, 17] } }, abans);
+  if (!map.getLayer('ruta-vora')) map.addLayer({ id: 'ruta-vora', type: 'line', source: 'ruta', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': RUTA.vora, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 5, 12, 9, 18, 22] } }, abans);
+  if (!map.getLayer('ruta')) map.addLayer({ id: 'ruta', type: 'line', source: 'ruta', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': RUTA.color, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 3.5, 12, 6.5, 18, 17] } }, abans);
+  // Retencions sobre la ruta (com Apple Maps: taronja = lent, vermell = retencions, granat = aturat)
+  if (!map.getSource('transit')) map.addSource('transit', { type: 'geojson', data: geoTransit });
+  if (!map.getLayer('transit')) map.addLayer({ id: 'transit', type: 'line', source: 'transit', layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': ['match', ['get', 'nivell'], 4, '#B3001B', 3, '#FF3B30', '#FF9F0A'], 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 3.5, 12, 6.5, 18, 17] } }, abans);
+  if (!map.hasImage('radar-ic')) map.addImage('radar-ic', iconaRadarMapa(), { pixelRatio: 2 });
+  if (!map.getLayer('radars')) map.addLayer({ id: 'radars', type: 'symbol', source: 'radars', minzoom: 11,
+    layout: { 'icon-image': 'radar-ic', 'icon-size': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 15, 1.3], 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
+  if (!map.hasImage('avis-ic')) map.addImage('avis-ic', iconaAvisMapa('#FF9F0A'), { pixelRatio: 2 });
+  if (!map.hasImage('tall-ic')) map.addImage('tall-ic', iconaAvisMapa('#FF3B30'), { pixelRatio: 2 });
+  if (!map.getLayer('avisos')) map.addLayer({ id: 'avisos', type: 'symbol', source: 'avisos', minzoom: 8,
+    layout: { 'icon-image': ['case', ['get', 'tall'], 'tall-ic', 'avis-ic'], 'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.7, 15, 1.2], 'icon-allow-overlap': true } });
+}
+/* Avís de trànsit al mapa: triangle (taronja per a obres i incidències, vermell per a talls) amb el signe d'exclamació. */
+const AVIS_SVG = (c) => `<svg viewBox="0 0 24 24"><path d="M12 2.5 L22.5 20.5 H1.5 Z" fill="${c}" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><rect x="10.9" y="8.5" width="2.2" height="6.6" rx="1.1" fill="#fff"/><circle cx="12" cy="17.6" r="1.3" fill="#fff"/></svg>`;
+function iconaAvisMapa(color) {
+  const n = 56, c = document.createElement('canvas'); c.width = c.height = n;
+  const x = c.getContext('2d'), k = n / 24;
+  x.scale(k, k); x.lineJoin = 'round';
+  x.beginPath(); x.moveTo(12, 2.2); x.lineTo(22.8, 20.8); x.lineTo(1.2, 20.8); x.closePath();
+  x.fillStyle = color; x.fill(); x.lineWidth = 1.6; x.strokeStyle = '#fff'; x.stroke();
+  x.fillStyle = '#fff'; x.beginPath(); x.roundRect(10.9, 8.5, 2.2, 6.6, 1.1); x.fill();
+  x.beginPath(); x.arc(12, 17.6, 1.3, 0, Math.PI * 2); x.fill();
+  return x.getImageData(0, 0, n, n);
+}
+
+/* Icona de radar taronja: cercle taronja amb vora blanca i la càmera en blanc (també a l'avís de la targeta). */
+const RADAR_SVG = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FF9500" stroke="#fff" stroke-width="1.6"/>'
+  + '<rect x="4.6" y="8.2" width="10" height="7.6" rx="1.6" fill="#fff"/><circle cx="9.6" cy="12" r="2.1" fill="#FF9500"/>'
+  + '<path d="M15.2 10.6 L19.4 8.4 V15.6 L15.2 13.4 Z" fill="#fff"/></svg>';
+function iconaRadarMapa() {
+  // dibuixada amb canvas (síncron: la capa la necessita de seguida); 56 px = 28 px en pantalla
+  const n = 56, c = document.createElement('canvas'); c.width = c.height = n;
+  const x = c.getContext('2d'), k = n / 24;
+  x.scale(k, k);
+  x.shadowColor = 'rgba(0,0,0,.3)'; x.shadowBlur = 1.2; x.shadowOffsetY = 0.4;
+  x.beginPath(); x.arc(12, 12, 10.6, 0, Math.PI * 2); x.fillStyle = '#fff'; x.fill();
+  x.shadowColor = 'transparent';
+  x.beginPath(); x.arc(12, 12, 9.4, 0, Math.PI * 2); x.fillStyle = '#FF9500'; x.fill();
+  x.fillStyle = '#fff';
+  x.beginPath(); x.roundRect(4.9, 8.4, 9.6, 7.2, 1.5); x.fill();
+  x.beginPath(); x.moveTo(15.1, 10.6); x.lineTo(19.1, 8.6); x.lineTo(19.1, 15.4); x.lineTo(15.1, 13.4); x.closePath(); x.fill();
+  x.beginPath(); x.arc(9.7, 12, 2, 0, Math.PI * 2); x.fillStyle = '#FF9500'; x.fill();
+  return x.getImageData(0, 0, n, n);
+}
+
+/* Marcadors: el cotxe (fletxa blava, com CarPlay) i la destinació. */
+const elCotxe = document.createElement('div');
+elCotxe.className = 'cotxe';
+elCotxe.innerHTML = '<svg viewBox="0 0 24 24"><path d="M12 2.5 L19.5 20.5 L12 16.5 L4.5 20.5 Z" fill="#fff"/></svg>';
+const cotxe = new maplibregl.Marker({ element: elCotxe, rotationAlignment: 'map', pitchAlignment: 'map' });
+const elBombolla = document.createElement('div'); elBombolla.className = 'bombolla';
+const bombolla = new maplibregl.Marker({ element: elBombolla, anchor: 'bottom', offset: [0, -6] });
+const elDesti = document.createElement('div'); elDesti.className = 'desti';
+const desti = new maplibregl.Marker({ element: elDesti });
+const elParada = document.createElement('div'); elParada.className = 'desti parada';
+const marcaParada = new maplibregl.Marker({ element: elParada });
+
+/* ---------------------------------------- App d'Android (Capacitor) ----------------------------------------
+   Sense empaquetador: els connectors es creen amb registerPlugin. GPS: background-geolocation (amb la ruta en marxa
+   fa servir un servei en primer pla i segueix amb la pantalla apagada). Veu: VeuRadar (copiat de Radars), que pot
+   sortir pel Bluetooth del cotxe com una trucada; speechSynthesis no funciona al WebView d'Android. */
+const Cap = window.Capacitor;
+const NATIU = !!(Cap && Cap.isNativePlatform && Cap.isNativePlatform());
+const NP = NATIU ? { geo: Cap.registerPlugin('BackgroundGeolocation'), awake: Cap.registerPlugin('KeepAwake'), veu: Cap.registerPlugin('VeuRadar'),
+  mapes: Cap.registerPlugin('Mapes'), comparteix: Cap.registerPlugin('Comparteix'), sistema: Cap.registerPlugin('Sistema'), escolta: Cap.registerPlugin('Escolta'), rutes: Cap.registerPlugin('Rutes'),
+  missatges: Cap.registerPlugin('Missatges'), nav: Cap.registerPlugin('Nav'), neural: Cap.registerPlugin('VeuNeural') } : null;
+/* Android Auto: la mateixa app corre dins la pantalla del cotxe (index.html?cotxe=1, en un WebView del servei del cotxe).
+   Allà no hi ha Capacitor: el pont natiu és window.XMCotxe (veu, baixades sense CORS i l'estat per a les plantilles). */
+const COTXE = new URLSearchParams(location.search).has('cotxe') && !!window.XMCotxe;
+if (COTXE) document.body.classList.add('cotxe');
+if (window.XActualitza && !COTXE) window.XActualitza.inicia({ app: 'mapes', versio: VERSIO });
+
+/* ---------------------------------------- Posició ---------------------------------------- */
+let jo = null;          // última posició real: { lon, lat, vel (m/s), rumb, acc, t }
+let seguint = false;    // la càmera segueix el cotxe
+let vigilant = null, vigilantFons = false;
+/** A l'APK: GPS natiu. En segon pla (servei amb notificació) només mentre hi ha una ruta en marxa. */
+async function gpsNatiu(fons) {
+  if (vigilant != null && vigilantFons === fons) return;
+  const vell = vigilant; vigilant = null;
+  if (vell != null) { try { await NP.geo.removeWatcher({ id: vell }); } catch {} }
+  vigilantFons = fons;
+  const opc = fons ? { backgroundTitle: T_('Navegant'), backgroundMessage: T_('Mapes et guia fins a la destinació.'), requestPermissions: true, stale: false, distanceFilter: 0 }
+    : { requestPermissions: true, stale: false, distanceFilter: 0 };
+  try {
+    vigilant = await NP.geo.addWatcher(opc, (l, err) => {
+      if (err) { if (err.code === 'NOT_AUTHORIZED') toast(T_('Cal el permís d\'ubicació per navegar.')); return; }
+      if (l) novaPosicio({ lon: l.longitude, lat: l.latitude, acc: l.accuracy, t: l.time || Date.now(), vel: l.speed, rumb: l.bearing });
+    });
+  } catch (e) { console.warn('GPS:', e); }
+}
+function gps() {
+  if (NATIU) { gpsNatiu(false); return; }
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition((p) => {
+    const c = p.coords;
+    novaPosicio({ lon: c.longitude, lat: c.latitude, acc: c.accuracy, t: p.timestamp, vel: c.speed, rumb: c.heading });
+  }, () => {}, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+}
+/** Filtre del GPS: descarta posicions velles, molt imprecises (antenes, sense cobertura) o salts impossibles. */
+let bo = null;   // última posició bona
+function posicioDolenta(ara) {
+  if (!bo) return (ara.acc || 0) > 300;   // la primera, encara que sigui aproximada, serveix per centrar el mapa
+  const dt = (ara.t - bo.t) / 1000;
+  if (dt <= 0) return true;                                        // repetida o fora d'ordre
+  if ((ara.acc || 0) > 60 && dt < 20) return true;                 // imprecisa i en tenim una de bona de fa poc
+  const d = NAV.dist([bo.lon, bo.lat], [ara.lon, ara.lat]);
+  if (d > 25 + (ara.acc || 0) + 70 * dt) return true;              // més de 250 km/h: salt impossible
+  return false;
+}
+let posDesada = 0;
+function novaPosicio(ara) {
+  if (posicioDolenta(ara)) return;
+  bo = ara;
+  if (NATIU && AJ.aparca && (ara.acc || 0) < 60 && Date.now() - posDesada > 15000) {
+    posDesada = Date.now();
+    NP.sistema.posicio({ lat: ara.lat, lon: ara.lon, acc: ara.acc || 0, t: ara.t || Date.now() }).catch(() => {});
+  }
+  if (jo && (ara.vel == null || ara.rumb == null)) {
+    const d = NAV.dist([jo.lon, jo.lat], [ara.lon, ara.lat]), dt = (ara.t - jo.t) / 1000;
+    if (ara.vel == null && dt > 0) ara.vel = d / dt;
+    if (ara.rumb == null && d > 3) ara.rumb = NAV.rumb([jo.lon, jo.lat], [ara.lon, ara.lat]);
+  }
+  if ((ara.rumb == null || (ara.vel != null && ara.vel < 2)) && jo) ara.rumb = jo.rumb;
+  const primer = !jo;
+  jo = ara;
+  if (!sim) posicio(ara);
+  if (primer && !nav && !prev) { map.jumpTo({ center: [ara.lon, ara.lat], zoom: 14 }); setTimeout(() => { comprovaHabitual(habitualCotxe); habitualCotxe = false; }, 2500); }
+}
+
+/* ---------------------------------------- Veu ---------------------------------------- */
+let silenci = !!AJ.silenci;   // botó de l'altaveu (es recorda)
+/** Idioma de la veu: el triat als Ajustos (AJ.llVeu) o, si no, el de l'app. */
+const llVeu = () => (I18N.LLENGUES.includes(AJ.llVeu) ? AJ.llVeu : I18N.llengua);
+/** Construeix una frase en l'idioma de la veu (T_ i LOC() hi queden canviats mentre dura fn). */
+function enVeu(fn) {
+  const app = I18N.llengua, ll = llVeu();
+  if (ll === app) return fn();
+  I18N.posa(ll);
+  try { return fn(); } finally { I18N.posa(app); }
+}
+function veus() {
+  const ll = llVeu();
+  if (!('speechSynthesis' in window)) return [];
+  return (speechSynthesis.getVoices() || []).filter((v) => v.lang && v.lang.toLowerCase().startsWith(ll));
+}
+function diu(text, tipus = 'gir') {
+  if (silenci || !text) return;
+  if (AJ.parla === 'res' || (AJ.parla === 'radars' && tipus !== 'radar')) return;
+  if (typeof text === 'function') text = enVeu(text);
+  if (!text) return;
+  const VLOC = { ca: 'ca-ES', es: 'es-ES', fr: 'fr-FR', en: 'en-GB', eu: 'eu-ES', gl: 'gl-ES' }[llVeu()];
+  if (COTXE) { window.XMCotxe.parla(text, +AJ.ritme || 1, VLOC); return; }
+  if (NATIU) {
+    NP.veu.avisa({ text, sortida: AJ.sortida || 'auto', idioma: llVeu(), veu: AJ.veuNativa || '', neural: AJ.neural !== false ? llVeu() : '', ritme: +AJ.ritme || 1, xiulets: 0, vibra: false, volumMax: true })
+      .catch((e) => console.warn('Veu:', e));
+    return;
+  }
+  if (!('speechSynthesis' in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = VLOC; u.rate = +AJ.ritme || 1; u.volume = +AJ.volum || 1;
+  const v = veus().find((x) => x.name === AJ.veu) || veus().find((x) => /natural|neural|online/i.test(x.name)) || veus()[0];
+  if (v) u.voice = v;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+/* ---------------------------------------- Cerca ---------------------------------------- */
+let cercaT, cercaN = 0;
+$('#cerca').addEventListener('input', () => { clearTimeout(cercaT); cercaT = setTimeout(cerca, 300); });
+// Retorn/lupa: cerca i amaga el teclat (si no, al mòbil tapa els resultats)
+$('#cerca').addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(cercaT); $('#cerca').blur(); cerca(true); } });
+$('#cerca').addEventListener('focus', () => { if ($('#cerca').value.trim()) $('#cerca-res').hidden = false; });
+/* Cerca: Photon (mentre s'escriu). Si Photon no respon (de vegades ens limita o no s'hi arriba des d'una xarxa), Nominatim,
+   el cercador d'OpenStreetMap; les seves normes no permeten cercar a cada tecla, així que només en prémer la lupa/Retorn. */
+let photonKo = 0;   // Date.now() de l'última fallada de Photon: 2 min sense tornar-hi
+async function cercaPhoton(q, c) {
+  const ll = ['fr', 'en'].includes(I18N.llengua) ? I18N.llengua : 'default';
+  const j = await json(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=8&lang=${ll}&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}`, {}, 6000);
+  return (j.features || []).map((f) => {
+    const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
+    const carrer = p.street ? `${p.street}${p.housenumber ? ' ' + p.housenumber : ''}` : '';
+    const on = [carrer !== p.name ? carrer : '', p.city || p.town || p.village, p.county || p.state, p.country].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i && x !== p.name).slice(0, 3).join(', ');
+    return { lon, lat, nom: p.name || carrer || on, lloc: on };
+  });
+}
+async function cercaNominatim(q, c) {
+  const vb = [c.lng - 1.5, c.lat + 1, c.lng + 1.5, c.lat - 1].map((x) => x.toFixed(3)).join(',');
+  const j = await json(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=jsonv2&addressdetails=1&limit=8&viewbox=${vb}&accept-language=${I18N.llengua}`, {}, 10000);
+  return (j || []).map((r) => {
+    const a = r.address || {}, nom = r.name || (r.display_name || '').split(',')[0];
+    const carrer = a.road ? `${a.road}${a.house_number ? ' ' + a.house_number : ''}` : '';
+    const on = [carrer !== nom ? carrer : '', a.city || a.town || a.village, a.county || a.state, a.country].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i && x !== nom).slice(0, 3).join(', ');
+    return { lon: +r.lon, lat: +r.lat, nom: nom || carrer || on, lloc: on };
+  });
+}
+/** «Carrer Reixat n10», «nº 10», «núm. 10» → «Carrer Reixat 10». */
+const netejaNum = (q) => q.replace(/(^|[\s,])(?:n|nº|n°|no|num|núm|numero|número|nr|nro)\.?\s*(\d+)/gi, '$1$2').replace(/\s+/g, ' ').trim();
+const teNum = (q) => /(^|\D)\d{1,4}[a-z]?(\D|$)/i.test(q);
+const VIA = { CALLE: ['Carrer', 'Calle', 'Rue', 'Street'], AVENIDA: ['Avinguda', 'Avenida', 'Avenue', 'Avenue'], PLAZA: ['Plaça', 'Plaza', 'Place', 'Square'],
+  CAMINO: ['Camí', 'Camino', 'Chemin', 'Road'], PASEO: ['Passeig', 'Paseo', 'Promenade', 'Promenade'], CARRETERA: ['Carretera', 'Carretera', 'Route', 'Road'],
+  RAMBLA: ['Rambla', 'Rambla', 'Rambla', 'Rambla'], TRAVESIA: ['Travessia', 'Travesía', 'Traverse', 'Lane'], RONDA: ['Ronda', 'Ronda', 'Ronde', 'Ring road'],
+  PASAJE: ['Passatge', 'Pasaje', 'Passage', 'Passage'], URBANIZACION: ['Urbanització', 'Urbanización', 'Lotissement', 'Estate'] };
+const titol = (t) => t.toLowerCase().replace(/(^|[\s'·(-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase()).replace(/\b(De|Del|Dels|La|Les|El|Els|I|Y|D'|L')\b/g, (m) => m.toLowerCase());
+/** CartoCiudad (IGN): els portals de tot Espanya amb el número exacte (OSM sovint només té el carrer). */
+async function cercaPortals(q, c) {
+  const url = `https://www.cartociudad.es/geocoder/api/geocoder/candidates?q=${encodeURIComponent(q)}&limit=10`;
+  // A l'APK, pel client natiu: el WebView d'Android 12 no coneix l'arrel del certificat (HARICA 2021) i la xarxa natiu sí (network_security_config)
+  const j = NATIU || COTXE ? JSON.parse(await text(url, 8000)) : await json(url, {}, 8000);
+  const ill = Math.max(0, I18N.LLENGUES.indexOf(I18N.llengua)), num = (q.match(/(?:^|\D)(\d{1,4})(?:\D|$)/) || [])[1];
+  return (Array.isArray(j) ? j : []).filter((r) => r.type === 'portal' && r.lat && r.lng).map((r) => {
+    const [adr] = String(r.address || '').replace(/"/g, "'").split(',');
+    let nom = titol(adr.trim());
+    const tv = String(r.tip_via || '').toUpperCase();
+    if (VIA[tv]) nom = nom.replace(new RegExp('^' + titol(tv) + '\\b'), VIA[tv][ill]);
+    const lloc = [r.poblacion, r.muni !== r.poblacion ? r.muni : '', r.province].filter(Boolean).join(', ').replace(/"/g, "'");
+    // el número demanat, primer (encara que el veí sigui uns metres més a prop)
+    const exacte = num && String(r.portalNumber) === num ? 0 : 1;
+    return { lon: r.lng, lat: r.lat, nom, lloc, d: exacte * 1e7 + NAV.dist([c.lng, c.lat], [r.lng, r.lat]) };
+  }).sort((a, b) => a.d - b.d).slice(0, 5).map(({ d, ...l }) => l);
+}
+/** Si la cerca porta un número de portal, primer els portals de CartoCiudad i després la resta (sense repetir). */
+async function ambPortals(q, c, llocs) {
+  if (!teNum(q)) return llocs;
+  let portals = [];
+  try { portals = await cercaPortals(q, c); } catch {}
+  return [...portals, ...(llocs || []).filter((l) => !portals.some((p) => NAV.dist([p.lon, p.lat], [l.lon, l.lat]) < 40))].slice(0, 8);
+}
+async function cerca(enter = false) {
+  const q = netejaNum($('#cerca').value.trim()), n = ++cercaN, res = $('#cerca-res');
+  if (q.length < 2) { res.hidden = true; return; }
+  const c = jo ? { lat: jo.lat, lng: jo.lon } : map.getCenter();
+  const missatge = (t) => { if (n === cercaN) { res.innerHTML = `<div class="buit">${esc(t)}</div>`; res.hidden = false; } };
+  let llocs = null;
+  if (!navigator.onLine && teCercaLocal()) { try { llocs = await cercaLocal(q, c); } catch { llocs = []; } }
+  if (!llocs && Date.now() - photonKo > 120000) {
+    try { llocs = await cercaPhoton(q, c); } catch { photonKo = Date.now(); }
+  }
+  if (!llocs) {
+    if (!enter) { missatge(T_('Prem la lupa del teclat per cercar.')); return; }
+    try { llocs = await cercaNominatim(q, c); } catch { try { llocs = await cercaLocal(q, c); } catch { llocs = teNum(q) ? [] : null; } if (!llocs) { missatge(T_('No es pot cercar ara (sense connexió?).')); return; } }
+  }
+  if (n !== cercaN) return;
+  if (navigator.onLine) llocs = await ambPortals(q, c, llocs);
+  if (n !== cercaN) return;
+  res.innerHTML = llocs.length ? llocs.map((l, i) => `<button data-i="${i}"><b>${esc(l.nom)}</b><small>${esc(l.lloc)}</small></button>`).join('')
+    : `<div class="buit">${esc(T_('No he trobat res.'))}</div>`;
+  res.hidden = false;
+  res.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { res.hidden = true; $('#cerca').blur(); previsio(llocs[+b.dataset.i]); }));
+}
+map.on('click', () => { $('#cerca-res').hidden = true; $('#cerca').blur(); });
+
+/* Mantenir premut (o clic dret) al mapa: anar-hi. */
+async function nomLloc(lon, lat) {
+  try {
+    const j = await json(`https://photon.komoot.io/reverse?lat=${lat}&lon=${lon}&limit=1`, {}, 8000);
+    const p = (j.features && j.features[0] && j.features[0].properties) || {};
+    const carrer = p.street ? `${p.street}${p.housenumber ? ' ' + p.housenumber : ''}` : '';
+    return { nom: p.name || carrer || p.city || p.town || p.village || T_('Punt del mapa'), lloc: [p.city || p.town || p.village, p.county].filter(Boolean).join(', ') };
+  } catch {
+    try {
+      const r = await json(`https://nominatim.openstreetmap.org/reverse?lat=${lat}&lon=${lon}&format=jsonv2&zoom=18&accept-language=${I18N.llengua}`, {}, 8000);
+      const a = r.address || {};
+      return { nom: r.name || (a.road ? `${a.road}${a.house_number ? ' ' + a.house_number : ''}` : '') || a.city || a.town || a.village || T_('Punt del mapa'), lloc: [a.city || a.town || a.village, a.county].filter(Boolean).join(', ') };
+    } catch { return { nom: T_('Punt del mapa'), lloc: '' }; }
+  }
+}
+map.on('contextmenu', async (e) => { if (nav || (prev && tocaRuta(e.point))) return; const { lng, lat } = e.lngLat; previsio({ lon: lng, lat, ...(await nomLloc(lng, lat)) }); });
+let premT;
+map.on('touchstart', (e) => { if (nav || e.originalEvent.touches.length > 1) return; const ll = e.lngLat, pt = e.point; clearTimeout(premT); premT = setTimeout(async () => (prev && tocaRuta(pt)) || previsio({ lon: ll.lng, lat: ll.lat, ...(await nomLloc(ll.lng, ll.lat)) }), 650); });
+for (const ev of ['touchend', 'touchmove', 'dragstart', 'zoomstart']) map.on(ev, () => clearTimeout(premT));
+
+/* ---------------------------------------- Ruta ---------------------------------------- */
+let prev = null;   // { lloc, origen, rt }
+let opc = { peatges: AJ.peatges, autopistes: false, panorama: false };
+
+/** Ruta (i, si alternatives, fins a 2 més) de Valhalla. Torna una llista de rutes ordenades de més ràpida a més lenta.
+ *  ex: { parada:{lon,lat}, llocs:[{lat,lon}] (talls que s'han d'evitar), poligons:[[[lon,lat]...]] (zones de baixes emissions) }.
+ *  Si no hi ha cap camí que ho eviti tot, es torna la ruta sense evitar-ho (rt.senseEvitar). */
+/** Furgoneta o camió: alçada (m), pes (t) i llargada (m), amb valors normals si no s'han posat. Furgoneta de més de 3,5 t: com un camió. */
+function midesVehicle() {
+  if (AJ.vehicle !== 'furgoneta' && AJ.vehicle !== 'camio') return null;
+  const c = AJ.vehicle === 'camio';
+  const pes = +AJ.pes || (c ? 18 : 3.5);
+  return { alcada: +AJ.alcada || (c ? 4 : 2.6), pes, llarg: +AJ.llarg || (c ? 12 : 6), camio: c || pes > 3.5 };
+}
+async function calcula(origen, desti, o, rumbIni, alternatives = 0, ex = {}) {
+  const loc0 = { lat: origen[1], lon: origen[0] };
+  if (rumbIni != null) Object.assign(loc0, { heading: Math.round(rumbIni), heading_tolerance: 60 });
+  const parades = ex.parada ? [ex.parada, ...(ex.mes || [])] : [];
+  const locs = [loc0, ...parades.map((x) => ({ lat: x.lat, lon: x.lon, type: 'break' })), { lat: desti[1], lon: desti[0] }];
+  const m = midesVehicle();
+  const costing = AJ.vehicle === 'moto' ? 'motorcycle' : m?.camio ? 'truck' : 'auto';
+  // Furgoneta i camió: Valhalla evita els ponts baixos, els carrers estrets i les vies amb límit de pes o de llargada
+  const mides = !m ? {} : m.camio ? { height: m.alcada, weight: m.pes, length: m.llarg, width: 2.55 } : { height: m.alcada, width: 2.1 };
+  const base = { use_tolls: o.peatges ? 0 : 0.5, use_highways: o.autopistes ? 0 : 1, ...(AJ.ferris ? { use_ferry: 0 } : {}),
+    ...(AJ.vehicle === 'remolc' || AJ.vehicle === 'camio' ? { top_speed: 90 } : {}), ...mides,
+    // Carreteres principals: sense dreceres per carrers de zona residencial, vials de servei ni camins
+    ...(AJ.principals ? { use_living_streets: 0, service_penalty: 60, service_factor: 3, use_tracks: 0 } : {}) };
+  // Panoràmica: per carreteres secundàries i pels pobles (sense autopistes ni autovies ni peatges, i com si s'anés a 80 km/h:
+  // així Valhalla no busca les vies ràpides i passa per les comarcals, que són les que tenen paisatge)
+  if (o.panorama) Object.assign(base, { use_highways: 0, use_tolls: 0, top_speed: 80 });
+  const hiHaEx = !!(AJ.asfalt || ex.llocs?.length || ex.poligons?.length);
+  const cos = (senseP, amb) => ({
+    locations: locs, costing, costing_options: { [costing]: { ...base, ...(senseP ? { exclude_tolls: true } : {}), ...(amb && AJ.asfalt ? { exclude_unpaved: true } : {}) } },
+    ...(amb && ex.llocs?.length ? { exclude_locations: ex.llocs } : {}), ...(amb && ex.poligons?.length ? { exclude_polygons: ex.poligons } : {}),
+    units: 'kilometers', language: ['eu', 'gl'].includes(I18N.llengua) ? 'es-ES' : LOC(), format: 'osrm', banner_instructions: true, ...(alternatives && !ex.parada ? { alternates: alternatives } : {}),
+  });
+  const post = (c) => valhalla('route', c, locs.map((l) => [l.lon, l.lat]));
+  let r = null, err = null;
+  for (const [senseP, amb] of [[o.peatges, true], ...(hiHaEx ? [[o.peatges, false]] : []), ...(o.peatges ? [[false, true], [false, false]] : [])]) {
+    try { r = await post(cos(senseP, amb)); r.ambPeatge = o.peatges && !senseP; r.senseEvitar = hiHaEx && !amb && !!(ex.llocs?.length || ex.poligons?.length); break; }
+    catch (e) { err = e; if (!e.cos) break; }   // sense resposta del servidor: no cal provar-ho de més maneres
+  }
+  if (!r) throw err;
+  const rts = r.routes.map((x) => {
+    const rt = NAV.model({ routes: [x] }, []);
+    rt.ambPeatge = !!r.ambPeatge; rt.senseEvitar = !!r.senseEvitar; rt.panorama = !!o.panorama; rt.geometria = x.geometry; rt.resum = (x.legs[0] && x.legs[0].summary) || '';
+    return rt;
+  }).sort((a, b) => a.s - b.s);
+  return alternatives ? rts : rts[0];
+}
+/** Límits de velocitat i peatges de la ruta (segona petició; la navegació no l'espera). */
+async function limits(rt) {
+  try {
+    const j = await valhalla('trace_attributes', ({
+      encoded_polyline: rt.geometria, shape_match: 'edge_walk', costing: 'auto',
+      filters: { attributes: ['edge.speed_limit', 'edge.begin_shape_index', 'edge.end_shape_index', 'edge.toll', 'edge.traffic_signal', 'node.traffic_signal',
+        // les sortides que es passen de llarg (per avisar «no és aquesta, és la següent»)
+        'edge.road_class', 'edge.use', 'edge.end_heading', 'node.intersecting_edge.use', 'node.intersecting_edge.driveability',
+        'node.intersecting_edge.begin_heading'], action: 'include' } }), [rt.pts[0], rt.pts[rt.pts.length - 1]]);
+    const m = NAV.model({ routes: [{ geometry: rt.geometria, legs: [], duration: rt.s }] }, j.edges || []);
+    rt.limits = m.limits; rt.peatge = m.peatge; rt.semafors = m.semafors; rt.sortides = m.sortides;
+    NAV.marcaSemafors(rt); NAV.marcaSortides(rt);
+    if (nav && nav.rt === rt) nav.idx = -1;   // torna a pintar la maniobra (pot tenir semàfor)
+  } catch {}
+  return rt;
+}
+function pintaRuta(rt) {
+  geoRuta = rt ? { type: 'Feature', geometry: { type: 'LineString', coordinates: rt.pts } } : buit;
+  map.getSource('ruta')?.setData(geoRuta);
+  pintaTransit(rt);
+}
+/** Tros de la ruta entre dues distàncies (m des de l'inici). */
+function trosRuta(rt, a, b) {
+  const out = [NAV.puntA(rt, a).pt];
+  for (let i = 0; i < rt.pts.length; i++) if (rt.acum[i] > a && rt.acum[i] < b) out.push(rt.pts[i]);
+  out.push(NAV.puntA(rt, b).pt);
+  return out;
+}
+function pintaTransit(rt) {
+  const t = rt?.transit || [];
+  geoTransit = { type: 'FeatureCollection', features: t.map((x) => ({ type: 'Feature', properties: { nivell: x.nivell }, geometry: { type: 'LineString', coordinates: trosRuta(rt, x.al, x.fi) } })) };
+  map.getSource('transit')?.setData(geoTransit);
+}
+/** Temps de la ruta comptant-hi les retencions. */
+const tempsRuta = (rt) => rt.s + NAV.retardDes(rt, 0);
+function encaixa(rts) {
+  const b = new maplibregl.LngLatBounds();
+  for (const rt of [].concat(rts)) for (const p of rt.pts) b.extend(p);
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  map.fitBounds(b, { padding: paddingPanell(), duration: 600, bearing: 0, pitch: 0 });
+}
+
+async function previsio(lloc) {
+  prev = { lloc, rts: [], sel: 0, exclou: [] };
+  afegeixRecent(lloc); pintaDesa();
+  document.body.classList.add('previsio-on');
+  $('#previsio').hidden = false; $('.pan-cos').scrollTop = 0;
+  $('#prev-nom').textContent = lloc.nom; $('#prev-lloc').textContent = lloc.lloc || '';
+  $('#x-peatges').setAttribute('aria-pressed', String(opc.peatges));
+  $('#x-autopistes').setAttribute('aria-pressed', String(opc.autopistes));
+  $('#x-panorama').setAttribute('aria-pressed', String(opc.panorama));
+  tancaProposta(); apagaXip();
+  desti.setLngLat([lloc.lon, lloc.lat]).addTo(map);
+  treuLlocs(); document.querySelectorAll('.pestanya').forEach((b) => b.setAttribute('aria-selected', 'false'));
+  await recalculaPrev();
+}
+async function recalculaPrev() {
+  if (!prev) return;
+  const lloc = prev.lloc;
+  // Sense GPS, la ruta surt del centre del mapa quan es tria el lloc (no del d'ara: el mapa s'ha mogut per ensenyar la ruta)
+  const origen = jo ? [jo.lon, jo.lat] : prev.origen || map.getCenter().toArray();
+  prev.origen = origen;
+  $('#rutes').innerHTML = `<div class="ruta-t"><span class="carregant">${esc(T_('Calculant la ruta…'))}</span></div>`;
+  $('#prev-avis').textContent = jo ? '' : T_('Sense GPS: la ruta surt del centre del mapa.');
+  $('#prev-extres').innerHTML = '';
+  $('#b-simula').disabled = true;
+  try {
+    const ex = exclusions();
+    const rts = await calcula(origen, [lloc.lon, lloc.lat], opc, null, 2, ex);
+    if (prev?.lloc !== lloc) return;
+    prev.rts = rts; prev.sel = 0; prev.rt = rts[0]; prev.preu = preuComb && Date.now() - preuComb.t < 3600000 ? preuComb.v : null;
+    if (rts[0].ambPeatge) $('#prev-avis').textContent = T_('No hi ha cap camí sense peatges: aquesta ruta en té.');
+    pintaRutes(); encaixa(rts);
+    $('#b-simula').disabled = false;
+    analitzaPrev(lloc);
+    preuCombustible(origen).then((p) => { if (prev?.lloc === lloc && prev.rts === rts) { prev.preu = p; pintaRutes(); } }).catch(() => {});
+  } catch (e) {
+    if (prev?.lloc !== lloc) return;
+    $('#rutes').innerHTML = `<div class="ruta-t"><span class="carregant">${esc(T_('No s\'ha pogut calcular la ruta.'))}</span></div>`;
+  }
+}
+/* -------------------- 3. Quant costa cada ruta: combustible (preu d'avui de la zona) i peatges -------------------- */
+// Peatges: les autopistes de pagament d'Espanya costen de mitjana uns 10 cèntims per km en cotxe (és aproximat).
+const PREU_PEATGE_KM = 0.10, PREU_KWH = 0.30;
+let preuComb = null;   // { k, t, v }: preu mitjà del combustible prop d'on surts (es guarda 1 h)
+async function preuCombustible(pt) {
+  if (AJ.combustible === 'electric') return PREU_KWH;
+  const k = AJ.combustible + pt.map((x) => x.toFixed(1)).join();
+  if (preuComb?.k === k && Date.now() - preuComb.t < 3600000) return preuComb.v;
+  const l = await gasolineresZona([pt[0] - 0.15, pt[1] - 0.12, pt[0] + 0.15, pt[1] + 0.12]);
+  const v = l.map((g) => g.preus[AJ.combustible]).filter(Boolean).sort((a, b) => a - b);
+  if (!v.length) return null;
+  preuComb = { k, t: Date.now(), v: v[Math.floor(v.length / 2)] };
+  return preuComb.v;
+}
+function costRuta(rt, preu) {
+  if (!preu) return null;
+  const km = rt.m / 1000, e = AJ.combustible === 'electric';
+  const comb = km * (e ? +AJ.consumKwh || 17 : +AJ.consum || 6.5) / 100 * preu, peat = (rt.peatgeM || 0) / 1000 * PREU_PEATGE_KM;
+  return { total: comb + peat, comb, peat };
+}
+const euros = (x) => x.toLocaleString(LOC(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+
+/** Targetes de les rutes (com CarPlay: temps, arribada i km, i el botó verd) i les línies i bombolles al mapa. */
+function pintaRutes() {
+  const { rts, sel } = prev;
+  const rapida = rts.reduce((m, rt, i) => (tempsRuta(rt) < tempsRuta(rts[m]) ? i : m), 0);
+  const costos = rts.map((rt) => costRuta(rt, prev.preu));
+  // La més barata: només si n'hi ha més d'una i la diferència és d'1 € o més
+  const tots = costos.filter(Boolean).map((c) => c.total), min = Math.min(...tots);
+  const barata = tots.length > 1 && Math.max(...tots) - min >= 1 ? costos.findIndex((c) => c && c.total === min) : -1;
+  $('#rutes').innerHTML = rts.map((rt, i) => {
+    const c = costos[i];
+    const cost = c ? `<small class="cost${i === barata ? ' barata' : ''}">${esc(i === barata ? T_('La més barata') + ' · ' : '')}≈ ${esc(euros(c.total))}${c.peat >= 0.05 ? esc(' · ' + T_('{e} de peatges', { e: euros(c.peat) })) : ''}</small>` : '';
+    const a = NAV.arribada(rt, 0), retard = NAV.retardDes(rt, 0);
+    const det = T_('Arribada {h}', { h: hora(a.hora) }) + ' · ' + NAV.distText(rt.m, LOC());
+    const nota = rt.panorama ? (rt.resum ? T_('Panoràmica, per {vies}', { vies: rt.resum }) : T_('Panoràmica'))
+      : i === rapida ? T_('La més ràpida') : rt.resum ? T_('Per {vies}', { vies: rt.resum }) : '';
+    const ret = retard >= 60 ? `<small class="retard">${esc(T_('+{m} min per retencions', { m: Math.round(retard / 60) }))}</small>` : '';
+    return `<div class="ruta-t${i === sel ? ' sel' : ''}" data-i="${i}"><div class="rt-text"><b class="${retard >= 300 ? 'lent' : ''}">${esc(durada(tempsRuta(rt)))}</b><small>${esc(det)}</small>${ret}${nota ? `<small>${esc(nota)}</small>` : ''}${cost}</div><button class="go" data-i="${i}">${esc(T_('Ves'))}</button></div>`;
+  }).join('');
+  $('#rutes').querySelectorAll('.ruta-t').forEach((el) => el.addEventListener('click', (e) => {
+    const i = +el.dataset.i;
+    if (e.target.closest('.go')) { tria(i); comenca(false); } else tria(i);
+  }));
+  pintaRuta(rts[sel]);
+  geoAlt = { type: 'FeatureCollection', features: rts.map((rt, i) => i === sel ? null : ({ type: 'Feature', properties: { i }, geometry: { type: 'LineString', coordinates: rt.pts } })).filter(Boolean) };
+  map.getSource('rutes-alt')?.setData(geoAlt);
+  // Bombolles amb el temps de cada ruta, en un punt on les rutes ja s'han separat
+  for (const m of bombRutes) m.remove();
+  bombRutes = rts.map((rt, i) => {
+    const el = document.createElement('div');
+    el.className = 'bomb-ruta' + (i === sel ? ' sel' : '');
+    el.innerHTML = `${esc(durada(tempsRuta(rt)))}${i === rapida ? `<small>${esc(T_('La més ràpida'))}</small>` : ''}`;
+    el.addEventListener('click', (e) => { e.stopPropagation(); tria(i); });
+    return new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -8] }).setLngLat(puntSeparat(rts, i)).addTo(map);
+  });
+  colocaBombolles();
+}
+/** Mou les bombolles perquè no es tapin a la pantalla (es torna a fer quan el mapa es mou). */
+function colocaBombolles() {
+  if (!prev || !bombRutes.length) return;
+  const posades = [];
+  prev.rts.forEach((rt, i) => {
+    const el = bombRutes[i].getElement(), w = el.offsetWidth || 110, h = el.offsetHeight || 40;
+    let millor = null;
+    for (const f of [0.5, 0.42, 0.58, 0.35, 0.65, 0.28, 0.72, 0.2, 0.8, 0.12, 0.88]) {
+      const q = NAV.puntA(rt, rt.m * f).pt, px = map.project(q);
+      const lliure = posades.every((b) => Math.abs(b.x - px.x) > (w + b.w) / 2 + 6 || Math.abs(b.y - px.y) > (h + b.h) / 2 + 6);
+      const apart = prev.rts.every((o, j) => j === i || NAV.progres(o, q).d > 150);
+      if (lliure && apart) { millor = { q, px }; break; }
+      if (lliure && !millor) millor = { q, px, prov: true };
+    }
+    if (!millor) { const q = NAV.puntA(rt, rt.m * 0.5).pt; millor = { q, px: map.project(q) }; }
+    bombRutes[i].setLngLat(millor.q);
+    posades.push({ x: millor.px.x, y: millor.px.y - h / 2 - 8, w, h });
+  });
+}
+map.on('moveend', () => { if (prev && !nav) colocaBombolles(); });
+function puntSeparat(rts, i) {
+  const rt = rts[i];
+  // Un punt on aquesta ruta va lluny de les altres i també de les bombolles ja posades (per no trepitjar-se)
+  const lluny = Math.max(300, rt.m * 0.04), fetes = rts.slice(0, i).map((o, j) => puntSeparat(rts, j));
+  for (const f of [0.5, 0.4, 0.6, 0.3, 0.7, 0.25, 0.75, 0.2, 0.8]) {
+    const q = NAV.puntA(rt, rt.m * f).pt;
+    if (rts.every((o, j) => j === i || NAV.progres(o, q).d > lluny) && fetes.every((b) => NAV.dist(b, q) > rt.m * 0.12)) return q;
+  }
+  for (const f of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+    const q = NAV.puntA(rt, rt.m * f).pt;
+    if (rts.every((o, j) => j === i || NAV.progres(o, q).d > 300)) return q;
+  }
+  return NAV.puntA(rt, rt.m * (0.45 + i * 0.1)).pt;
+}
+let bombRutes = [];
+function tria(i) { if (!prev || !prev.rts[i]) return; prev.triat = true; prev.sel = i; prev.rt = prev.rts[i]; pintaRutes(); pintaExtres(); }
+
+/* -------------------- Pestanyes de llocs sota la cerca (com Google Maps): marquen al mapa on n'hi ha -------------------- */
+const XIPS = {
+  menjar: { f: (p) => ['restaurant', 'fast_food'].includes(p.class) },
+  dormir: { f: (p) => p.class === 'lodging' },
+  gas: { gas: true },
+  super: { f: (p) => (p.class === 'grocery' && ['supermarket', 'department_store'].includes(p.subclass)) || (p.class === 'shop' && p.subclass === 'convenience'), senseNom: 'Supermercat' },
+  cafe: { f: (p) => p.class === 'cafe' || p.class === 'bakery' },
+  farmacia: { f: (p) => p.class === 'pharmacy', senseNom: 'Farmàcia' },
+  aparcar: { f: (p) => p.class === 'parking', senseNom: 'Aparcament' },
+  carrega: { f: (p) => p.subclass === 'charging_station', senseNom: 'Carregador' },
+  mirador: { f: (p) => p.subclass === 'viewpoint', senseNom: 'Mirador' },
+  fonts: { f: (p) => p.class === 'drinking_water', senseNom: 'Font d\'aigua' },
+  lavabos: { f: (p) => p.class === 'toilets', senseNom: 'Lavabos' },
+  picnic: { f: (p) => p.class === 'picnic_site' || p.subclass === 'picnic_table', senseNom: 'Zona de pícnic' },
+};
+const NOM_XIP = { menjar: 'Restaurant', dormir: 'Hotel', gas: 'Gasolinera', super: 'Supermercat', cafe: 'Cafè', farmacia: 'Farmàcia', aparcar: 'Aparcament',
+  carrega: 'Carregador', mirador: 'Mirador', fonts: 'Font d\'aigua', lavabos: 'Lavabos', picnic: 'Zona de pícnic' };
+let xipActiu = '', marquesXip = [], xipN = 0, xipAmplia = 0, xipLluny = null;
+/* Si no n'hi ha cap a la vista (els llocs del mapa només hi són de prop), es busquen a OpenStreetMap (Nominatim) cada cop
+   més lluny (3, 10 i 30 km) i el mapa s'allunya fins a ensenyar els més propers, com Google Maps. */
+const NOMI_XIP = { menjar: 'restaurant', dormir: 'hotel', super: 'supermarket', cafe: 'cafe', farmacia: 'pharmacy', aparcar: 'parking',
+  carrega: 'charging station', mirador: 'viewpoint', fonts: 'drinking water', lavabos: 'toilets', picnic: 'picnic site' };
+async function xipsLluny(k, centre) {
+  const [lon, lat] = centre;
+  for (const km of [3, 10, 30]) {
+    const dg = km / 111, dl = dg / Math.cos(lat * Math.PI / 180);
+    const vb = [lon - dl, lat + dg, lon + dl, lat - dg].map((x) => x.toFixed(4)).join(',');
+    const r = await json(`https://nominatim.openstreetmap.org/search?amenity=${encodeURIComponent(NOMI_XIP[k])}&viewbox=${vb}&bounded=1&limit=40&format=jsonv2&accept-language=${I18N.llengua}`, {}, 10000);
+    if (r.length >= 3 || (km === 30 && r.length)) return r.map((x) => ({ nom: x.name || T_(XIPS[k].senseNom || NOM_XIP[k]), lon: +x.lon, lat: +x.lat, lloc: T_(NOM_XIP[k]) }))
+      .sort((a, b) => NAV.dist(centre, [a.lon, a.lat]) - NAV.dist(centre, [b.lon, b.lat]));
+    await espera(1100);   // normes de Nominatim: com a molt una petició per segon
+  }
+  return [];
+}
+function treuXip() { xipN++; for (const m of marquesXip) m.remove(); marquesXip = []; }
+function apagaXip() { treuXip(); xipActiu = ''; document.querySelectorAll('.xip-mapa').forEach((b) => b.setAttribute('aria-pressed', 'false')); }
+async function pintaXip() {
+  const k = xipActiu, n = ++xipN, c = XIPS[k];
+  if (!k) return;
+  const bb = map.getBounds(), centre = map.getCenter().toArray();
+  const dins = (lon, lat) => lon > bb.getWest() && lon < bb.getEast() && lat > bb.getSouth() && lat < bb.getNorth();
+  let llista = [];
+  if (c.gas) {
+    try {
+      llista = (await gasolineresZona([bb.getWest(), bb.getSouth(), bb.getEast(), bb.getNorth()]))
+        .filter((g) => dins(g.lon, g.lat)).map((g) => ({ nom: g.nom || T_('Gasolinera'), lon: g.lon, lat: g.lat, lloc: g.poble || '', preu: AJ.combustible === 'electric' ? 0 : g.preus[AJ.combustible] || 0 }));
+    } catch { if (n === xipN) toast(T_('No es pot cercar ara (sense connexió?).')); return; }
+  } else {
+    const vistos = new Set();
+    for (const f of map.querySourceFeatures('omt', { sourceLayer: 'poi' })) {
+      const p = f.properties || {}, g = f.geometry;
+      if (!g || g.type !== 'Point' || !c.f(p)) continue;
+      const [lon, lat] = g.coordinates;
+      if (!dins(lon, lat)) continue;
+      const nom = p['name:' + I18N.llengua] || p['name:latin'] || p.name || '';
+      const clau = nom ? nom.toLowerCase() + lon.toFixed(3) + lat.toFixed(3) : lon.toFixed(5) + lat.toFixed(5);
+      if (vistos.has(clau)) continue;
+      vistos.add(clau);
+      llista.push({ nom: nom || T_(c.senseNom || NOM_XIP[k]), lon, lat, lloc: T_(TIPUS[p.subclass] || NOM_XIP[k]) });
+    }
+  }
+  if (n !== xipN) return;
+  for (const m of marquesXip) m.remove(); marquesXip = [];
+  llista.sort((a, b) => NAV.dist(centre, [a.lon, a.lat]) - NAV.dist(centre, [b.lon, b.lat]));
+  llista = llista.slice(0, 80);
+  // Cap a la vista: les gasolineres (hi són a tot arreu) allunyant el mapa; la resta, buscant-les més lluny (xipsLluny)
+  if (!llista.length && c.gas && xipAmplia < 3 && map.getZoom() - 1.5 >= 9.99) { xipAmplia++; map.easeTo({ zoom: map.getZoom() - 1.5, duration: 500 }); return; }
+  // De lluny (zoom < 14) el mapa només porta alguns llocs: llavors manen els de la cerca
+  if (!c.gas && (!llista.length || (xipLluny?.length && map.getZoom() < 14))) {
+    if (!xipLluny) {
+      let l = [];
+      try { l = await xipsLluny(k, centre); } catch { if (n === xipN) toast(T_('No es pot cercar ara (sense connexió?).')); return; }
+      if (n !== xipN) return;
+      xipLluny = l;
+      if (l.length) {
+        // S'allunya fins a veure els més propers (i on ets)
+        const b = new maplibregl.LngLatBounds(centre, centre);
+        for (const x of l.slice(0, 6)) b.extend([x.lon, x.lat]);
+        map.fitBounds(b, { padding: { top: 140, bottom: 80, left: 50, right: 50 }, maxZoom: 15, duration: 600 });
+      }
+    }
+    llista = xipLluny.filter((x) => dins(x.lon, x.lat)).slice(0, 80);
+  }
+  if (!llista.length) { toast(T_('No n\'he trobat cap en aquesta zona.')); return; }
+  const barats = c.gas ? llista.map((x) => x.preu).filter(Boolean).sort((a, b) => a - b).slice(0, 3) : [];
+  marquesXip = llista.map((x) => {
+    const el = document.createElement('div');
+    el.className = 'marca-xip'; el.title = x.nom;
+    el.innerHTML = `<span class="poi-ic ${k}"></span>${x.preu ? `<b class="${barats.includes(x.preu) ? 'barat' : ''}">${x.preu.toLocaleString(LOC(), { minimumFractionDigits: 3 })}</b>` : ''}`;
+    el.addEventListener('click', (e) => { e.stopPropagation(); previsio({ lon: x.lon, lat: x.lat, nom: x.nom, lloc: x.lloc }); });
+    return new maplibregl.Marker({ element: el, anchor: 'left', offset: [-14, 0] }).setLngLat([x.lon, x.lat]).addTo(map);
+  });
+}
+document.querySelectorAll('.xip-mapa').forEach((b) => b.addEventListener('click', async () => {
+  const k = b.dataset.x;
+  if (xipActiu === k) { apagaXip(); return; }
+  apagaXip(); xipActiu = k; xipAmplia = 0; xipLluny = null; b.setAttribute('aria-pressed', 'true');
+  // Els llocs del mapa només hi són tots de prop: si el mapa és lluny, s'hi acosta primer
+  if (map.getZoom() < 14 && !XIPS[k].gas) { map.easeTo({ zoom: 14.5, duration: 500 }); await Promise.race([new Promise((r) => map.once('idle', r)), espera(6000)]); }
+  else if (map.getZoom() < 11 && XIPS[k].gas) { map.easeTo({ zoom: 12.5, duration: 500 }); await Promise.race([new Promise((r) => map.once('idle', r)), espera(6000)]); }
+  if (xipActiu === k) pintaXip();
+}));
+let xipT = 0;
+map.on('moveend', () => { if (xipActiu && !nav) { clearTimeout(xipT); xipT = setTimeout(pintaXip, 350); } });
+
+/* -------------------- Previsió: zones de baixes emissions i obres o talls a la ruta -------------------- */
+/** Llocs a evitar: els talls coneguts de la ruta. (Evitar les zones de baixes emissions no es pot: el servidor públic de
+ *  Valhalla només accepta zones a evitar de menys de 10 km de perímetre.) */
+function exclusions() { return { llocs: (prev?.exclou || []).slice(0, 20) }; }
+const ETIQ_POT = { '0': true, ECO: true };   // etiquetes que entren a totes les ZBE
+async function analitzaPrev(lloc) {
+  pintaExtres();
+  if (!AJ.obres) return;
+  const rts = prev.rts;
+  let l;
+  try { l = await carregaAvisos(caixa(rts.flatMap((rt) => [rt.pts[0], rt.pts[rt.pts.length - 1]]))); } catch { return; }
+  if (prev?.lloc !== lloc || prev.rts !== rts) return;
+  for (const rt of rts) { rt.avisos = NAV.avisosRuta(rt, l); rt.transit = NAV.transitRuta(rt, rt.avisos); }
+  // Amb les retencions, la més ràpida pot ser una altra: primer i triada (si encara no se n'ha tocat cap)
+  rts.sort((a, b) => tempsRuta(a) - tempsRuta(b));
+  if (!prev.triat) { prev.sel = 0; prev.rt = rts[0]; } else prev.sel = rts.indexOf(prev.rt);
+  // Carretera tallada a la ruta: es busca un altre camí que l'eviti (només un cop per tall)
+  const talls = prev.rt.avisos.filter((a) => a.tall && !prev.exclou.some((x) => x.id === a.id));
+  if (talls.length && !prev.tornat) {
+    prev.tornat = true;
+    for (const a of talls) for (const q of a.pts) prev.exclou.push({ id: a.id, lat: q[1], lon: q[0] });
+    toast(T_('Hi ha un tall a la ruta: busco un altre camí.'), 4000);
+    await recalculaPrev();
+    return;
+  }
+  pintaRutes(); pintaExtres(); pintaHora();
+}
+/* -------------------- 6. El temps a la ruta: pluja, neu, gel, boira o vent a l'hora que hi passaràs (Open-Meteo) -------------------- */
+const NOM_METEO = { neu: 'Neu', gel: 'Risc de gel', tempesta: 'Tempesta', plujaForta: 'Pluja forta', pluja: 'Pluja', boira: 'Boira', vent: 'Vent fort' };
+const ICONA_METEO = { neu: '❄️', gel: '🧊', tempesta: '⛈️', plujaForta: '🌧️', pluja: '🌦️', boira: '🌫️', vent: '💨' };
+function tipusMeteo(h, k) {
+  const wc = h.weather_code[k], pr = h.precipitation[k] || 0, sn = h.snowfall[k] || 0, te = h.temperature_2m[k], vis = h.visibility?.[k], vent = h.wind_gusts_10m?.[k] || 0;
+  if (sn > 0.05 || [71, 73, 75, 77, 85, 86].includes(wc)) return 'neu';
+  if ([56, 57, 66, 67].includes(wc) || (te <= 1 && pr > 0.1)) return 'gel';
+  if ([95, 96, 99].includes(wc)) return 'tempesta';
+  if (pr >= 2.5 || [65, 82].includes(wc)) return 'plujaForta';
+  if (pr >= 0.3 || [61, 63, 80, 81].includes(wc)) return 'pluja';
+  if ([45, 48].includes(wc) || (vis != null && vis < 800)) return 'boira';
+  if (vent >= 70) return 'vent';
+  if (te != null && te <= -1) return 'gel';
+  return null;
+}
+/** Trams de la ruta amb mal temps previst: [{ tipus, al, fi, t (ms), via }]. Un punt cada ~15 km (com a molt 40). */
+async function meteoRuta(rt) {
+  const n = Math.min(40, Math.max(2, Math.ceil(rt.m / 15000) + 1)), ara = Date.now(), s0 = NAV.arribada(rt, 0).s, pts = [];
+  for (let i = 0; i < n; i++) { const al = rt.m * i / (n - 1), q = NAV.puntA(rt, al).pt; pts.push({ al, q, t: ara + (s0 - NAV.arribada(rt, al).s) * 1000 }); }
+  const lat = pts.map((p) => p.q[1].toFixed(3)).join(','), lon = pts.map((p) => p.q[0].toFixed(3)).join(',');
+  let j = await json(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=weather_code,precipitation,snowfall,temperature_2m,visibility,wind_gusts_10m&forecast_days=3&timeformat=unixtime&timezone=GMT`, {}, 15000);
+  if (!Array.isArray(j)) j = [j];
+  const trams = [];
+  pts.forEach((p, i) => {
+    const h = j[i]?.hourly;
+    if (!h?.time) return;
+    let k = h.time.findIndex((t) => t * 1000 > p.t) - 1;
+    if (k < 0) k = 0;
+    const tipus = tipusMeteo(h, k), u = trams[trams.length - 1];
+    if (tipus && u && u.tipus === tipus && u.fiI === i - 1) { u.fi = p.al; u.fiI = i; return; }
+    if (tipus) {
+      const pas = rt.passos[NAV.pasActual(rt, p.al)] || {};
+      trams.push({ tipus, al: Math.max(0, p.al - 5000), fi: p.al, t: p.t, fiI: i, via: (pas.ref || '').split(';')[0] || (pas.nom || '').split(';')[0] });
+    }
+  });
+  return trams;
+}
+/** Línies de la previsió amb el temps (es demana un cop per ruta i es torna a pintar en arribar). */
+function liniesMeteo(rt) {
+  if (rt.meteo === undefined) {
+    rt.meteo = null;
+    meteoRuta(rt).then((m) => { rt.meteo = m; if (prev?.rt === rt) pintaExtres(); }).catch(() => {});
+    return [];
+  }
+  return (rt.meteo || []).slice(0, 3).map((x) => ['meteo', T_('{t} a la ruta cap a les {h}, a {d}', { t: T_(NOM_METEO[x.tipus]), h: hora(new Date(x.t)), d: NAV.distText(x.al, LOC()) }) + (x.via ? ' · ' + x.via : ''), ICONA_METEO[x.tipus]]);
+}
+/** Durant la ruta: avís de veu uns 20 minuts abans d'entrar en un tram de mal temps. */
+function meteoNav(al, a) {
+  for (const x of nav.meteo || []) {
+    if (nav.meteoDits.has(x) || x.fi < al) continue;
+    const falta = a.s - NAV.arribada(nav.rt, x.al).s;
+    if (falta > 1200) continue;
+    nav.meteoDits.add(x);
+    const t = falta > 120 ? () => T_('Compte: d\'aquí a {m} minuts trobaràs {t}.', { m: Math.round(falta / 60), t: T_(NOM_METEO[x.tipus]).toLowerCase() })
+      : () => T_('Compte: {t} a la ruta.', { t: T_(NOM_METEO[x.tipus]).toLowerCase() });
+    toast(ICONA_METEO[x.tipus] + ' ' + t(), 7000);
+    diu(t, 'radar');
+    return;
+  }
+}
+
+/** Línies d'avís de la previsió: ZBE de la ruta triada i obres, talls i accidents. */
+function pintaExtres() {
+  if (!prev?.rt) return;
+  const rt = prev.rt, linies = [];
+  const zones = NAV.zonesRuta(rt, ZBE);
+  if (zones.length) {
+    const noms = zones.map((z) => z.zona.nom).slice(0, 2).join(', ');
+    const e = AJ.etiqueta;
+    if (e === 'A') linies.push(['tall', T_('La ruta entra a: {z}. Sense etiqueta ambiental hi pot estar prohibit circular.', { z: noms })]);
+    else if (!e) linies.push(['zbe', T_('La ruta entra a: {z}. Tria l\'etiqueta del cotxe als Ajustos per saber si hi pots passar.', { z: noms })]);
+    else if (!ETIQ_POT[e]) linies.push(['zbe', T_('La ruta entra a: {z}. Amb l\'etiqueta {e} normalment hi pots circular; mira els episodis de contaminació.', { z: noms, e })]);
+  }
+  if (AJ.meteo) linies.push(...liniesMeteo(rt));
+  if (AJ.combustible === 'electric') linies.push(liniaBateria(rt));
+  if (AJ.descans && tempsRuta(rt) > 7200) linies.push(['ok', T_('Trajecte llarg: cap a les 2 hores et proposaré parar a descansar.')]);
+  if (prev.exclou.length && !rt.senseEvitar) linies.push(['ok', T_('La ruta evita un tall de carretera.')]);
+  else if (prev.exclou.length && rt.senseEvitar) linies.push(['tall', T_('Hi ha un tall a la ruta i no he trobat cap altre camí.')]);
+  for (const a of (rt.avisos || []).slice(0, 4)) linies.push([a.tall ? 'tall' : 'obra', `${titolAvis(a)}${a.via ? ' · ' + a.via : ''} · ${T_('a {d}', { d: NAV.distText(a.al, LOC()) })}`]);
+  if ((rt.avisos || []).length > 4) linies.push(['obra', T_('i {n} avisos més a la ruta', { n: rt.avisos.length - 4 })]);
+  $('#prev-extres').innerHTML = linies.map(([c, t, ic, mes]) => `<div class="extra ${c}"><span class="ex-ic">${ic ? ic : c === 'zbe' ? 'ZBE' : c === 'ok' ? '✓' : AVIS_SVG(c === 'tall' ? '#FF3B30' : '#FF9F0A')}</span><span>${esc(t)}${mes || ''}</span></div>`).join('');
+  pintaAvisosMapa(rt.avisos || []);
+}
+/* ---- Cotxe elèctric: amb quina bateria arribaràs i, si no hi arribes, on carregar ---- */
+const autonomia = () => Math.min(1500, Math.max(50, +AJ.autonomia || 400));
+function liniaBateria(rt) {
+  const aut = autonomia(), km = rt.m / 1000, te = aut * AJ.bateria / 100, arriba = Math.round((te - km) / aut * 100);
+  const sel = `<label class="sel-bat">${esc(T_('Bateria ara:'))} <select id="prev-bateria">${[100, 90, 80, 70, 60, 50, 40, 30, 20, 10]
+    .map((v) => `<option value="${v}"${v === +AJ.bateria ? ' selected' : ''}>${v} %</option>`).join('')}</select></label>`;
+  if (arriba >= 10) return ['ok', T_('Arribaràs amb un {p} % de bateria.', { p: arriba }), '🔋', sel];
+  return ['tall', T_('No hi arribes amb la bateria: hauràs de carregar abans del km {k}. Durant la ruta et proposaré un carregador.',
+    { k: Math.max(0, Math.round(te - aut * 0.1)) }), '🔋', sel];
+}
+$('#prev-extres').addEventListener('change', (e) => {
+  if (e.target.id !== 'prev-bateria') return;
+  AJ.bateria = +e.target.value; desaAj(); pintaExtres();
+});
+/** Durant la ruta: es descompten els km fets; si no s'hi arriba, es proposa un carregador dins el que queda de bateria. */
+function bateriaNav(al) {
+  if (nav.bat == null) return;
+  if (nav.batRt !== nav.rt) { nav.batRt = nav.rt; nav.batAl = al; return; }
+  if (al > nav.batAl) { nav.bat -= (al - nav.batAl) / 1000; nav.batAl = al; }
+}
+async function proposaCarrega(al, a) {
+  const rt = nav.rt, aut = autonomia(), queda = Math.max(5, nav.bat - aut * 0.05);
+  let l = null;
+  try { l = await candidatsParada('carrega', rt, al, Math.max(8000, queda * 1000), () => !nav || nav.rt !== rt); } catch {}
+  if (!nav || nav.rt !== rt) return;
+  // El més lluny dels que hi arribes amb marge (així es carrega menys vegades); si no, el primer
+  const bons = (l || []).filter((x) => x.al > al + 1000);
+  const x = bons.filter((y) => y.al - al < queda * 850).pop() || bons[0];
+  const pc = Math.max(0, Math.round(nav.bat / aut * 100));
+  if (!x) {
+    toast(T_('Bateria baixa (uns {k} km): busca on carregar.', { k: Math.round(nav.bat) }), 8000);
+    diu(() => T_('Et queda poca bateria i no arribaràs a la destinació. Busca on carregar.'), 'radar');
+    return;
+  }
+  const nom = x.nom || T_('Carregador'), dm = x.al - al;
+  proposta({ titol: T_('No arribaràs amb la bateria ({p} %)', { p: pc }), nom, det: [x.nom ? T_('Carregador') : '', T_('a {d}', { d: NAV.distText(dm, LOC()) }), x.lloc || ''].filter(Boolean).join(' · '),
+    si: T_('Para-hi'), fer: () => afegeixParada({ nom, lon: x.lon, lat: x.lat }) });
+  diu(() => T_('Et queda un {p} per cent de bateria i no arribaràs a la destinació. Hi ha un carregador a {d}. Vols parar-hi?', { p: pc, d: NAV.distVeu(dm, T_, LOC()) }), 'radar');
+}
+function pintaAvisosMapa(l) {
+  geoAvisos = { type: 'FeatureCollection', features: l.map((a) => ({ type: 'Feature', properties: { tall: !!a.tall }, geometry: { type: 'Point', coordinates: a.pts[0] } })) };
+  map.getSource('avisos')?.setData(geoAvisos);
+}
+const caixa = (pts) => {
+  let w = 180, s2 = 90, e = -180, n = -90;
+  for (const p of pts) { w = Math.min(w, p[0]); e = Math.max(e, p[0]); s2 = Math.min(s2, p[1]); n = Math.max(n, p[1]); }
+  return [w, s2, e, n];
+};
+map.on('click', 'alt', (e) => { const i = e.features?.[0]?.properties?.i; if (i != null && prev) tria(+i); });
+// Mentre es condueix, el mapa no mostra botigues ni restaurants (com Apple Maps): només la ruta i els carrers.
+function llocsMapa(si) { for (const id of ['lloc-punt', 'lloc-nom']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', si ? 'visible' : 'none'); }
+function treuPrevMapa() {
+  for (const m of bombRutes) m.remove(); bombRutes = [];
+  geoAlt = buit; map.getSource('rutes-alt')?.setData(buit);
+  treuLlocs();
+}
+function tancaPrev() {
+  prev = null; $('#previsio').hidden = true; $('#passos').hidden = true; document.body.classList.remove('previsio-on');
+  desti.remove(); pintaRuta(null); treuPrevMapa(); pintaAvisosMapa([]);
+}
+$('#b-tanca-prev').addEventListener('click', tancaPrev);
+$('#x-peatges').addEventListener('click', () => { opc.peatges = !opc.peatges; $('#x-peatges').setAttribute('aria-pressed', String(opc.peatges)); recalculaPrev(); });
+$('#x-autopistes').addEventListener('click', () => { opc.autopistes = !opc.autopistes; $('#x-autopistes').setAttribute('aria-pressed', String(opc.autopistes)); recalculaPrev(); });
+$('#x-panorama').addEventListener('click', () => {
+  opc.panorama = !opc.panorama; $('#x-panorama').setAttribute('aria-pressed', String(opc.panorama));
+  if (opc.panorama) toast(T_('Ruta panoràmica: per carreteres secundàries i pels pobles, sense autopistes ni peatges.'), 4000);
+  recalculaPrev();
+});
+$('#b-simula').addEventListener('click', () => comenca(true));
+
+/* ------------------------- A prop de la destinació: restaurants, hotels, què veure (Photon) ------------------------- */
+// Els llocs surten de les mateixes tessel·les del mapa (OpenFreeMap, capa «poi» d'OpenMapTiles): sense cap petició de més i
+// també amb els mapes desats. Per llegir-los, el mapa ha d'haver carregat la zona de la destinació (zoom 14-15).
+const CATS = {
+  menjar: { radi: 1500, zoom: 15, classes: ['restaurant', 'fast_food', 'cafe', 'bar', 'beer'] },
+  dormir: { radi: 3000, zoom: 14, classes: ['lodging'] },
+  veure: { radi: 2500, zoom: 14, classes: ['attraction', 'museum', 'monument', 'castle', 'art_gallery', 'zoo', 'theme_park', 'viewpoint', 'archaeological_site', 'ruins'] },
+  aparcar: { radi: 900, zoom: 16, classes: ['parking'], senseNom: 'Aparcament' },
+};
+const TIPUS = {
+  restaurant: 'Restaurant', cafe: 'Cafeteria', fast_food: 'Menjar ràpid', bar: 'Bar', pub: 'Bar', beer: 'Bar', hotel: 'Hotel', guest_house: 'Casa d\'hostes',
+  hostel: 'Alberg', motel: 'Motel', apartment: 'Apartaments', attraction: 'Lloc d\'interès', museum: 'Museu', viewpoint: 'Mirador',
+  castle: 'Castell', monument: 'Monument', church: 'Església', ruins: 'Ruïnes', archaeological_site: 'Jaciment arqueològic',
+  gallery: 'Galeria d\'art', art_gallery: 'Galeria d\'art', zoo: 'Zoo', theme_park: 'Parc temàtic', memorial: 'Memorial', arts_centre: 'Centre d\'art',
+  parking: 'Aparcament', multi_storey: 'Aparcament cobert', underground: 'Aparcament soterrat', surface: 'Aparcament',
+};
+let marquesLlocs = [], catActiva = '';
+function treuLlocs() { for (const m of marquesLlocs) m.remove(); marquesLlocs = []; $('#llocs').innerHTML = ''; catActiva = ''; }
+const espera = (ms) => new Promise((r) => setTimeout(r, ms));
+async function llocsAprop(cat, lloc) {
+  const c = CATS[cat];
+  // Sense «padding» aquí: MapLibre el guarda i el sumaria al de fitBounds de després (el mapa quedaria massa lluny).
+  map.jumpTo({ center: [lloc.lon, lloc.lat], zoom: c.zoom, bearing: 0, pitch: 0, padding: { top: 0, bottom: 0, left: 0, right: 0 } });
+  await Promise.race([new Promise((r) => map.once('idle', r)), espera(8000)]);
+  const vistos = new Set(), out = [];
+  for (const f of map.querySourceFeatures('omt', { sourceLayer: 'poi' })) {
+    const p = f.properties || {};
+    const nomL = p['name:' + I18N.llengua] || p['name:latin'] || p.name || (c.senseNom ? T_(c.senseNom) : '');
+    if (!nomL || !c.classes.includes(p.class) || /bicycle|motorcycle/.test(p.subclass || '')) continue;
+    const g = f.geometry; if (g.type !== 'Point') continue;
+    const [lon, lat] = g.coordinates, clau = c.senseNom ? lon.toFixed(4) + lat.toFixed(4) : nomL.toLowerCase();
+    if (vistos.has(clau)) continue;
+    const d = NAV.dist([lloc.lon, lloc.lat], [lon, lat]);
+    if (d > c.radi) continue;
+    vistos.add(clau);
+    if (p.subclass === 'plaque') continue;
+    out.push({ nom: nomL, lon, lat, tipus: p.subclass || p.class, d, rank: p.rank || 99, lloc: '' });
+  }
+  // El més a prop primer. A «Què veure», els museus, monuments, castells i llocs d'interès van davant de ruïnes i miradors llunyans.
+  const pes = (l) => cat === 'veure' && ['museum', 'attraction', 'monument', 'castle', 'art_gallery', 'zoo', 'theme_park'].includes(l.tipus) ? 0 : 1;
+  out.sort((a, b) => pes(a) - pes(b) || a.d - b.d);
+  return out.slice(0, 25);
+}
+document.querySelectorAll('.pestanya').forEach((b) => b.addEventListener('click', async () => {
+  if (!prev) return;
+  const cat = b.dataset.cat, lloc = prev.lloc;
+  if (catActiva === cat) { treuLlocs(); b.setAttribute('aria-selected', 'false'); return; }
+  treuLlocs(); catActiva = cat;
+  document.querySelectorAll('.pestanya').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+  $('#llocs').innerHTML = `<div class="buit">${esc(T_('Buscant…'))}</div>`;
+  let llista;
+  try { llista = await llocsAprop(cat, lloc); } catch { llista = null; }
+  if (catActiva !== cat || prev?.lloc !== lloc) return;
+  if (!llista) { $('#llocs').innerHTML = `<div class="buit">${esc(T_('No es pot cercar ara (sense connexió?).'))}</div>`; return; }
+  if (!llista.length) { $('#llocs').innerHTML = `<div class="buit">${esc(T_('No n\'he trobat cap a prop.'))}</div>`; return; }
+  $('#llocs').innerHTML = llista.map((l, i) => `<div class="lloc" data-i="${i}"><span class="poi-ic ${cat}"></span><div class="l-text"><b>${esc(l.nom)}</b><small>${esc(T_(TIPUS[l.tipus] || 'Lloc'))} · ${esc(T_('a {d} de la destinació', { d: NAV.distText(l.d, LOC()) }))}</small></div><button class="ves" data-i="${i}">${esc(T_('Ves-hi'))}</button></div>`).join('');
+  marquesLlocs = llista.map((l, i) => {
+    const el = document.createElement('div');
+    el.className = `poi-ic poi-marca ${cat}`; el.title = l.nom;
+    el.addEventListener('click', (e) => { e.stopPropagation(); marcaLloc(i); $('#llocs').children[i]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+    return new maplibregl.Marker({ element: el }).setLngLat([l.lon, l.lat]).addTo(map);
+  });
+  const bb = new maplibregl.LngLatBounds([lloc.lon, lloc.lat], [lloc.lon, lloc.lat]);
+  for (const l of llista) bb.extend([l.lon, l.lat]);
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  map.fitBounds(bb, { padding: paddingPanell(), duration: 600, maxZoom: 16 });
+  $('#llocs').querySelectorAll('.lloc').forEach((el) => el.addEventListener('click', (e) => {
+    const i = +el.dataset.i, l = llista[i];
+    if (e.target.closest('.ves')) previsio({ lon: l.lon, lat: l.lat, nom: l.nom, lloc: T_(TIPUS[l.tipus] || 'Lloc') + (l.lloc ? ' · ' + l.lloc : '') });
+    else { marcaLloc(i); map.easeTo({ center: [l.lon, l.lat], zoom: Math.max(map.getZoom(), 16), padding: paddingPanell(), duration: 500 }); }
+  }));
+}));
+function marcaLloc(i) { marquesLlocs.forEach((m, j) => m.getElement().classList.toggle('actiu', i === j)); }
+function paddingPanell() {
+  return innerWidth >= 700 ? { top: 40, bottom: 40, left: ($('#previsio').offsetWidth || 380) + 50, right: 50 } : { top: 80, bottom: Math.round(innerHeight * 0.62) + 20, left: 40, right: 40 };
+}
+
+/* ---------------------------------------- Radars ---------------------------------------- */
+let RADARS = [];
+fetch('radars.json').then((r) => r.json()).then((j) => {
+  RADARS = j.radars || [];
+  geoRadars = { type: 'FeatureCollection', features: RADARS.map((r) => ({ type: 'Feature', geometry: { type: 'Point', coordinates: [r.lon, r.lat] }, properties: { t: r.t } })) };
+  map.getSource('radars')?.setData(geoRadars);
+}).catch(() => {});
+
+/* -------------------------- Zones de baixes emissions (OpenStreetMap, eines/zbe.py) -------------------------- */
+let ZBE = [];
+fetch('zbe.json').then((r) => r.json()).then((j) => { ZBE = j.zones || []; if (prev) pintaExtres(); }).catch(() => {});
+
+/* ------------------- Obres, talls i accidents: Servei Català de Trànsit i DGT (cada 10 min) ------------------- */
+const URL_SCT = 'https://www.gencat.cat/transit/opendata/incidenciesGML.xml';
+const URL_DGT = 'https://nap.dgt.es/datex2/v3/dgt/SituationPublication/datex2_v37.xml';
+const CATALUNYA = [0.15, 40.5, 3.35, 42.9];   // la DGT no hi té les incidències: les dona el SCT
+const AV = { sct: { l: [], t: 0, p: null }, dgt: { l: [], t: 0, p: null } };
+// Els avisos es guarden al mòbil: sense connexió (o en obrir l'app sense cobertura) es fan servir els darrers baixats.
+// Obres i talls duren dies: serveixen fins a 24 h. Retencions, accidents i obstacles canvien de pressa: només 1 h.
+const VELLS_CURTS = ['retencio', 'accident', 'obstacle'];
+for (const k of Object.keys(AV)) {
+  try { const d = JSON.parse(localStorage.getItem('xm.av.' + k) || 'null'); if (d && Array.isArray(d.l)) { AV[k].l = d.l; AV[k].desat = d.t; } } catch {}
+}
+function vigents(f) {
+  const edat = Date.now() - (f.t || f.desat || 0);
+  if (edat > 24 * 3600000) return [];
+  return edat > 3600000 ? f.l.filter((a) => !VELLS_CURTS.includes(a.tipus)) : f.l;
+}
+function carregaFont(k, url, llegeix, ms) {
+  const f = AV[k];
+  if (Date.now() - f.t < 10 * 60000) return Promise.resolve(f.l);
+  if (!navigator.onLine) return Promise.resolve(vigents(f));
+  f.p ||= text(url, ms).then((x) => {
+    f.l = llegeix(x); f.t = Date.now();
+    try { localStorage.setItem('xm.av.' + k, JSON.stringify({ t: f.t, l: f.l })); } catch {}
+    return f.l;
+  }).catch((e) => { console.warn('Avisos', k, e); return vigents(f); }).finally(() => { f.p = null; });
+  return f.p;
+}
+/** Avisos de trànsit de la zona (bb = [w,s,e,n] de la ruta): el SCT si toca Catalunya i la DGT si en surt. */
+async function carregaAvisos(bb) {
+  const [w, s2, e, n] = bb, [cw, cs, ce, cn] = CATALUNYA;
+  const toca = w < ce && e > cw && s2 < cn && n > cs, surt = w < cw || e > ce || s2 < cs || n > cn;
+  const [a, b] = await Promise.all([toca ? carregaFont('sct', URL_SCT, DADES.sct, 30000) : [], surt ? carregaFont('dgt', URL_DGT, DADES.dgt, 60000) : []]);
+  return [...a, ...b];
+}
+const TITOL_AVIS = { tall: 'Carretera tallada', carril: 'Carril tallat', obres: 'Obres', accident: 'Accident', retencio: 'Retenció', obstacle: 'Vehicle aturat o obstacle', meteo: 'Mal temps', altre: 'Incidència' };
+const TITOL_GENT = { control: 'Control policial', accident: 'Accident', aturat: 'Cotxe aturat', objecte: 'Objecte a la calçada', embus: 'Embús', obra: 'Obres', perill: 'Perill a la carretera' };
+const titolAvis = (a) => T_(a.gent ? TITOL_GENT[a.gent] : TITOL_AVIS[a.tipus] || 'Incidència');
+const DESC_SCT = ['Calçada restringida', 'Calçada tallada', 'Circulació amb retencions', 'Circulació amb congestió', 'Circulació intensa', 'Calçada restringida. Desviaments', 'Calçada tallada. Desviaments', 'Boira'];
+const descAvis = (a) => a.gent ? T_('Avisat per la gent fa {m} min', { m: Math.max(1, Math.round((Date.now() - a.t) / 60000)) }) + (a.conf ? ' · ✓' + a.conf : '')
+  : (a.desc && DESC_SCT.includes(a.desc) ? T_(a.desc) : '');
+
+/* -------------------- Avisos de la gent (com Waze), al servidor de Xoriguer: sense comptes; cada mòbil té un codi a l'atzar -------------------- */
+const API_MAPES = localStorage.getItem('xm.apiProves') || 'https://api.xoriguer.dev/api/mapes';   // proves: el Worker local
+const TIPUS_GENT = { control: 'altre', accident: 'accident', aturat: 'obstacle', objecte: 'obstacle', embus: 'retencio', obra: 'obres', perill: 'altre' };
+function codiMobil() {
+  let c = localStorage.getItem('xm.codi');
+  if (!/^[0-9A-Z]{20}$/.test(c || '')) {
+    const a = crypto.getRandomValues(new Uint8Array(20)), lt = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    c = [...a].map((x) => lt[x % 36]).join(''); localStorage.setItem('xm.codi', c);
+  }
+  return c;
+}
+const gentCau = { t: 0, bb: null, l: [] };
+/** Avisos de la gent a menys de ~50 km (la caixa del servidor fa com a molt 1,5°). */
+async function carregaGent(lon, lat) {
+  if (!AJ.gent || !navigator.onLine) return gentCau.l;
+  if (Date.now() - gentCau.t < 270000 && gentCau.bb && Math.abs(gentCau.bb[0] - lon) < 0.2 && Math.abs(gentCau.bb[1] - lat) < 0.2) return gentCau.l;
+  try {
+    const r = await json(`${API_MAPES}/avisos?bbox=${(lon - 0.7).toFixed(3)},${(lat - 0.5).toFixed(3)},${(lon + 0.7).toFixed(3)},${(lat + 0.5).toFixed(3)}`, {}, 10000);
+    gentCau.l = (r.avisos || []).map((a) => ({ id: 'g' + a.id, idGent: a.id, gent: a.tipus, tipus: TIPUS_GENT[a.tipus] || 'altre', pts: [[a.lon, a.lat]],
+      rumb: a.rumb, conf: a.conf, t: a.t, via: '' }));
+    gentCau.t = Date.now(); gentCau.bb = [lon, lat];
+  } catch (e) { console.warn('Avisos de la gent', e); }
+  return gentCau.l;
+}
+async function informa(tipus) {
+  $('#informa').hidden = true;
+  const p = posActual();
+  if (!p) return;
+  if (nav?.simula) { toast(T_('A la simulació no s\'envia: és només una prova.'), 4000); return; }
+  try {
+    const r = await json(API_MAPES + '/avis', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tipus, lat: +p.lat.toFixed(6), lon: +p.lon.toFixed(6), rumb: p.rumb != null ? Math.round(((p.rumb % 360) + 360) % 360) : undefined, codi: codiMobil() }) }, 10000);
+    toast(r?.nou === false ? T_('Gràcies! Ja hi havia aquest avís i l\'has confirmat.') : T_('Gràcies! La gent que passi per aquí rebrà l\'avís.'), 4000);
+    gentCau.t = 0; if (nav) actualitzaAvisos();
+  } catch (e) {
+    toast(String(e?.message || e).includes('429') ? T_('Has enviat molts avisos: espera una estona.') : T_('No he pogut enviar l\'avís.'), 4000);
+  }
+}
+async function votaGent(a, hiEs) {
+  $('#obra-avis').hidden = true;
+  try { await json(`${API_MAPES}/avis/${encodeURIComponent(a.idGent)}/vot`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ codi: codiMobil(), hi_es: hiEs }) }, 10000); } catch {}
+  toast(T_('Gràcies!'), 1500); gentCau.t = 0;
+}
+$('#b-informa').addEventListener('click', () => { $('#informa').hidden = !$('#informa').hidden; });
+$('#b-tanca-informa').addEventListener('click', () => { $('#informa').hidden = true; });
+$('#informa .inf-graella').addEventListener('click', (e) => { const b = e.target.closest('button[data-t]'); if (b) informa(b.dataset.t); });
+
+/* -------------------------------- Llocs desats: Casa, Feina, preferits i recents -------------------------------- */
+const CATS_DESA = {
+  lloc: ['📍', 'Lloc', '#FF3B30'], gasolinera: ['⛽', 'Gasolinera', '#34C759'], restaurant: ['🍴', 'Restaurant', '#FF9500'], botiga: ['🛒', 'Botiga', '#FFCC00'],
+  edifici: ['🏢', 'Edifici', '#8E8E93'], aparcament: ['🅿', 'Aparcament', '#0A7AFF'], escola: ['🎓', 'Escola', '#AF52DE'], salut: ['✚', 'Salut', '#FF2D55'],
+  esport: ['⚽', 'Esport', '#30B0C7'], amics: ['👥', 'Família i amics', '#5856D6'], altres: ['★', 'Altres', '#A2845E'],
+};
+let LLOCS = { casa: null, feina: null, pref: [], rec: [] };
+try { LLOCS = { ...LLOCS, ...JSON.parse(localStorage.getItem('xm.llocs') || '{}') }; } catch {}
+const desaLlocs = () => { localStorage.setItem('xm.llocs', JSON.stringify(LLOCS)); accesCasa(); };
+/** Accés directe «Porta'm a casa» en mantenir premuda la icona de Mapes. */
+function accesCasa() {
+  if (!NATIU) return;
+  const c = LLOCS.casa;
+  NP.nav.accesCasa(c ? { lat: c.lat, lon: c.lon, curt: T_('Casa'), llarg: T_('Porta\'m a casa') } : {}).catch(() => {});
+}
+const mateix = (a, b) => a && b && NAV.dist([a.lon, a.lat], [b.lon, b.lat]) < 30;
+const net = (l) => ({ nom: l.nom, lloc: l.lloc || '', lon: +(+l.lon).toFixed(6), lat: +(+l.lat).toFixed(6) });
+// Mateix lloc: a menys de 30 m, o amb el mateix nom i zona (dos cercadors poden donar el mateix portal a llocs una mica diferents)
+const igual = (a, b) => mateix(a, b) || (a && b && a.nom === b.nom && (a.lloc || '') === (b.lloc || ''));
+LLOCS.rec = LLOCS.rec.filter((x, i, v) => v.findIndex((y) => igual(x, y)) === i);
+function afegeixRecent(l) {
+  LLOCS.rec = [net(l), ...LLOCS.rec.filter((x) => !igual(x, l))].slice(0, 10);
+  desaLlocs();
+}
+function desatDe(l) {
+  if (mateix(LLOCS.casa, l)) return { on: 'casa' };
+  if (mateix(LLOCS.feina, l)) return { on: 'feina' };
+  const i = LLOCS.pref.findIndex((x) => mateix(x, l));
+  return i >= 0 ? { on: 'pref', i } : null;
+}
+const iconaCat = (cat) => { const c = CATS_DESA[cat] || CATS_DESA.lloc; return `<span class="cat-ic" style="background:${c[2]}">${c[0]}</span>`; };
+function pintaDesats() {
+  const box = $('#desats'), fila = (l, ic, k) => `<div class="desat" data-k="${k}">${ic}<div class="d-text"><b>${esc(l.nom)}</b>${l.lloc ? `<small>${esc(l.lloc)}</small>` : ''}</div>${k.startsWith('p') ? `<button class="d-mes" data-k="${k}" aria-label="${esc(T_('Opcions'))}">⋯</button>` : ''}</div>`;
+  let h = `<div class="desats-cap"><button class="xip-gran" data-k="casa">${'🏠'}<span>${esc(LLOCS.casa ? T_('Casa') : T_('Afegeix Casa'))}</span></button>`
+    + `<button class="xip-gran" data-k="feina">${'💼'}<span>${esc(LLOCS.feina ? T_('Feina') : T_('Afegeix Feina'))}</span></button></div>`;
+  if (AJ.aparca && APARCAT && Date.now() - APARCAT.t < 3 * 86400000)
+    h += `<div class="desat" data-k="aparcat"><span class="cat-ic" style="background:#0A7AFF">P</span><div class="d-text"><b>${esc(T_('Cotxe aparcat'))}</b><small>${esc(textAparcat())}</small></div></div>`;
+  else if (AJ.aparca && jo) h += `<div class="desat" data-k="aparca-ara"><span class="cat-ic" style="background:#8E8E93">P</span><div class="d-text"><b>${esc(T_('Desa on he aparcat'))}</b><small>${esc(T_('El teu lloc d\'ara'))}</small></div></div>`;
+  if (LLOCS.pref.length) h += `<div class="d-titol">${esc(T_('Preferits'))}</div>` + LLOCS.pref.map((l, i) => fila(l, iconaCat(l.cat), 'p' + i)).join('');
+  if (LLOCS.rec.length) h += `<div class="d-titol">${esc(T_('Recents'))}<button class="d-esborra">${esc(T_('Esborra'))}</button></div>` + LLOCS.rec.map((l, i) => fila(l, '<span class="cat-ic rec">🕘</span>', 'r' + i)).join('');
+  box.innerHTML = h;
+  box.querySelectorAll('[data-k]').forEach((el) => el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const k = el.dataset.k;
+    if (el.classList.contains('d-mes')) { opcionsPref(+k.slice(1)); return; }
+    if (k === 'aparcat') { mostraAparcat(); return; }
+    if (k === 'aparca-ara') { amagaDesats(); $('#cerca').blur(); desaAparcat(jo.lon, jo.lat, 'ma'); mostraAparcat(); return; }
+    const l = k === 'casa' ? LLOCS.casa : k === 'feina' ? LLOCS.feina : k[0] === 'p' ? LLOCS.pref[+k.slice(1)] : LLOCS.rec[+k.slice(1)];
+    if (!l) { toast(T_('Busca l\'adreça i, a la ruta, toca ☆ per desar-la com a {q}.', { q: T_(k === 'casa' ? 'Casa' : 'Feina') }), 5000); return; }
+    amagaDesats(); $('#cerca').blur(); previsio(l);
+  }));
+  box.querySelector('.d-esborra')?.addEventListener('click', (e) => { e.stopPropagation(); LLOCS.rec = []; desaLlocs(); pintaDesats(); });
+}
+function opcionsPref(i) {
+  const l = LLOCS.pref[i]; if (!l) return;
+  const nou = prompt(T_('Nom del preferit (deixa-ho buit per treure\'l):'), l.nom);
+  if (nou === null) return;
+  if (!nou.trim()) LLOCS.pref.splice(i, 1); else l.nom = nou.trim().slice(0, 60);
+  desaLlocs(); pintaDesats();
+}
+function mostraDesats() { if (document.body.classList.contains('explora') && !prev && !$('#cerca').value.trim()) { pintaDesats(); $('#desats').hidden = false; $('#cerca-res').hidden = true; } }
+function amagaDesats() { $('#desats').hidden = true; }
+$('#cerca').addEventListener('focus', mostraDesats);
+$('#cerca').addEventListener('input', () => { if ($('#cerca').value.trim()) amagaDesats(); else mostraDesats(); });
+map.on('click', amagaDesats);
+$('#desats').addEventListener('mousedown', (e) => e.preventDefault());   // que no es perdi el focus abans del clic
+
+/* Desar el lloc de la previsió (☆): Casa, Feina o preferit amb una categoria */
+function pintaDesa() { const d = prev && desatDe(prev.lloc); $('#b-desa').textContent = d ? '★' : '☆'; $('#b-desa').classList.toggle('desat', !!d); }
+$('#b-desa').addEventListener('click', () => {
+  if (!prev) return;
+  const d = desatDe(prev.lloc);
+  $('#desa-nom').value = d?.on === 'pref' ? LLOCS.pref[d.i].nom : prev.lloc.nom;
+  $('#desa-tipus').value = d ? (d.on === 'pref' ? LLOCS.pref[d.i].cat || 'lloc' : d.on) : 'lloc';
+  $('#desa-treu').hidden = !d;
+  $('#desa-full').hidden = false;
+});
+$('#desa-tipus').innerHTML = `<option value="casa">🏠 ${esc(T_('Casa'))}</option><option value="feina">💼 ${esc(T_('Feina'))}</option>`
+  + Object.entries(CATS_DESA).map(([k, c]) => `<option value="${k}">${c[0]} ${esc(T_(c[1]))}</option>`).join('');
+function treuDesat(l) {
+  if (mateix(LLOCS.casa, l)) LLOCS.casa = null;
+  if (mateix(LLOCS.feina, l)) LLOCS.feina = null;
+  LLOCS.pref = LLOCS.pref.filter((x) => !mateix(x, l));
+}
+$('#desa-ok').addEventListener('click', () => {
+  if (!prev) return;
+  const l = { ...net(prev.lloc), nom: $('#desa-nom').value.trim().slice(0, 60) || prev.lloc.nom }, t = $('#desa-tipus').value;
+  treuDesat(prev.lloc);
+  if (t === 'casa' || t === 'feina') LLOCS[t] = l; else LLOCS.pref.unshift({ ...l, cat: t });
+  desaLlocs(); $('#desa-full').hidden = true; pintaDesa();
+  toast(T_('Desat: {n}', { n: t === 'casa' ? T_('Casa') : t === 'feina' ? T_('Feina') : l.nom }));
+});
+$('#desa-treu').addEventListener('click', () => { if (prev) { treuDesat(prev.lloc); desaLlocs(); pintaDesa(); } $('#desa-full').hidden = true; });
+$('#desa-no').addEventListener('click', () => { $('#desa-full').hidden = true; });
+
+/* ---------------------------------------- Navegació ---------------------------------------- */
+let nav = null;    // { rt, pr, dits:Set, idx, fora, radars, radarsDits:Set, tram, recalc, arribat }
+let sim = null;    // { al, mult, timer }
+let wake = null;
+
+async function comenca(simula) {
+  if (!prev?.rt) return;
+  const rt = prev.rt;
+  if (!simula) registraViatge(prev.lloc, jo ? [jo.lon, jo.lat] : rt.pts[0]);
+  tancaProposta(); apagaXip();
+  nav = { rt, lloc: prev.lloc, pr: null, dits: new Set(), idx: -1, fora: 0, radars: AJ.radars ? NAV.radarsRuta(rt, RADARS) : [], radarsDits: new Set(), tram: null, recalc: 0, arribat: false, simula,
+    avisos: rt.avisos || [], avisosDits: new Set(), zones: NAV.zonesRuta(rt, ZBE), zonesDits: new Set(), exclou: (prev.exclou || []).slice(), parada: null,
+    ultimFix: 0, alFix: 0, velFix: 0, tunel: false, directe: null, directeT: 0,
+    meteo: rt.meteo || [], meteoDits: new Set(),
+    t0: Date.now(), condZero: 0, aturatDes: 0, descansDit: false, aparcaDit: false, aPeu: null,
+    bat: AJ.combustible === 'electric' ? autonomia() * AJ.bateria / 100 : null, batRt: null, batAl: 0, carregaDit: false };
+  pintaAvisosMapa(nav.avisos);
+  $('#previsio').hidden = true; document.body.classList.remove('previsio-on', 'explora'); document.body.classList.add('nav');
+  setTimeout(() => paraula(true), 3000);
+  missatges(true);
+  treuPrevMapa(); pintaRuta(rt); llocsMapa(false);
+  document.querySelectorAll('.maplibregl-ctrl-attrib.maplibregl-compact-show').forEach((e) => e.classList.remove('maplibregl-compact-show'));   // el crèdit, plegat a la «i»
+  $('#nav').hidden = false; $('#b-sim-vel').hidden = !simula; $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  seguint = true; vistaGeneral = false; $('#b-centra').hidden = true;
+  cotxe.setLngLat(rt.pts[0]).addTo(map);
+  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+  if (NATIU) { NP.awake.keepAwake().catch(() => {}); NP.nav.pip({ actiu: true }).catch(() => {}); if (AJ.neural !== false) NP.neural.prepara({ idioma: llVeu() }).catch(() => {}); if (!simula) { gpsNatiu(true); configAparcat(true); } }
+  // Com Apple Maps: en començar sempre diu cap on anar i, si el primer gir és a prop, «i després…» (també aturat)
+  const p1 = rt.passos[1];
+  if (p1 && p1.ini < 400) nav.dits.add('1:aprop'), nav.dits.add('1:lluny');   // ja es diu amb «i després...»
+  if (p1 && p1.ini < 80) nav.dits.add('1:ara');
+  diu(() => NAV.inici(rt, T_));
+  if (simula) { sim = { al: 0, mult: 1, timer: setInterval(pasSim, 200) }; $('#b-sim-vel').textContent = '×1'; }
+  else if (jo) posicio(jo);
+  else posicio({ lon: rt.pts[0][0], lat: rt.pts[0][1], vel: 0, rumb: NAV.rumb(rt.pts[0], rt.pts[1]) });
+  limits(rt);
+  actualitzaAvisos();
+  desaEnCurs();
+}
+/* Ruta en curs: si l'app es tanca o el mòbil es reinicia a mitja ruta, en tornar-la a obrir es pot continuar. */
+function desaEnCurs() {
+  if (!nav || nav.simula) return;
+  try { localStorage.setItem('xm.enCurs', JSON.stringify({ lloc: net(nav.lloc), parada: nav.parada, mes: nav.mes || [], t: Date.now() })); } catch {}
+}
+function acaba() {
+  localStorage.removeItem('xm.enCurs');
+  tancaProposta();
+  paraula(false); $('#escolto').hidden = true;
+  missatges(false);
+  if (sim) { clearInterval(sim.timer); sim = null; }
+  if (nav?.directe) json(API_DIRECTE + '/tanca', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: nav.directe.id, clau: nav.directe.clau }) }, 10000).catch(() => {});
+  nav = null;
+  marcaParada.remove(); while (marquesMes.length) marquesMes.pop().remove(); pintaAvisosMapa([]); tancaParades(); $('#informa').hidden = true; $('#obra-avis').hidden = true; $('#b-treu-parada').hidden = true;
+  try { wake?.release(); } catch {} wake = null;
+  if (NATIU) { NP.awake.allowSleep().catch(() => {}); gpsNatiu(false); NP.nav.pip({ actiu: false }).catch(() => {}); NP.nav.tanca().catch(() => {}); notiGir.clau = ''; notiGir.idIcona = -1; }
+  try { speechSynthesis.cancel(); } catch {}
+  $('#nav').hidden = true; $('#passos').hidden = true; $('#via-actual').hidden = true; document.body.classList.remove('nav'); document.body.classList.add('explora');
+  desti.remove(); bombolla.remove(); pintaRuta(null); segueixLliure = true; elCotxe.classList.remove('quiet'); treuPrevMapa(); prev = null; llocsMapa(true);
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  map.easeTo({ pitch: 0, bearing: 0, zoom: 13, duration: 600 });
+  estatCotxeBuit();
+}
+$('#b-acaba').addEventListener('click', acaba);
+$('#b-fi').addEventListener('click', acaba);
+// Menú de la ruta (la fletxa de la targeta d'arribada, com CarPlay)
+$('#b-menu').addEventListener('click', () => { const m = $('#menu-nav'); m.hidden = !m.hidden; $('#b-menu').classList.toggle('obert', !m.hidden); menuObert(); });
+// Amb el menú obert, el nom del carrer i els botons de la dreta s'amaguen (no el tapen)
+const menuObert = () => document.body.classList.toggle('menu-obert', !$('#menu-nav').hidden);
+new MutationObserver(menuObert).observe($('#menu-nav'), { attributes: true, attributeFilter: ['hidden'] });
+$('#b-casa-nav').addEventListener('click', () => {
+  $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  if (!LLOCS.casa) { toast(T_('Encara no has desat {n}.', { n: T_('Casa') }), 4000); return; }
+  if (nav?.lloc && mateix(nav.lloc, LLOCS.casa)) { toast(T_('Ja vas cap a casa.'), 3000); return; }
+  const aqui = posActual();
+  if (aqui && NAV.dist([aqui.lon, aqui.lat], [LLOCS.casa.lon, LLOCS.casa.lat]) < 150) { toast(T_('Ja ets a casa.'), 3000); return; }
+  vesDirecte(LLOCS.casa);
+});
+/* Apagar i encendre la veu: botó de l'altaveu a la dreta (com Apple Maps) i també al menú de la ruta. Es recorda. */
+const ICONA_VEU = '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+const ICONA_MUT = '<svg viewBox="0 0 24 24"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+/** Callada: amb l'altaveu tancat o amb «Què diu: Res» als ajustos (l'altaveu ho ha de mostrar igual). */
+const callada = () => silenci || AJ.parla === 'res';
+function pintaVeu() {
+  const m = callada();
+  $('#b-veu').innerHTML = m ? ICONA_MUT : ICONA_VEU;
+  $('#b-veu').classList.toggle('mut', m);
+  $('#b-veu').setAttribute('aria-pressed', String(m));
+  $('#b-veu').setAttribute('aria-label', m ? T_('Activa la veu') : T_('Silencia la veu'));
+  $('#b-silenci').textContent = m ? T_('Activa la veu') : T_('Silencia la veu');
+}
+function callaAra() {
+  try { speechSynthesis.cancel(); } catch {}
+  if (NATIU) NP.veu.calla().catch(() => {});   // VeuRadarPlugin.calla (propi de Mapes)
+}
+function canviaVeu() {
+  if (callada()) {
+    silenci = false;
+    if (AJ.parla === 'res') { AJ.parla = 'tot'; $('#a-parla').value = 'tot'; }
+  } else silenci = true;
+  AJ.silenci = silenci; desaAj(); pintaVeu();
+  if (silenci) callaAra(); else toast(T_('Veu activada'));
+}
+$('#b-veu').addEventListener('click', canviaVeu);
+$('#b-silenci').addEventListener('click', () => { canviaVeu(); $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert'); });
+pintaVeu();
+$('#b-general').addEventListener('click', () => {
+  if (!nav) return;
+  seguint = false; vistaGeneral = true; clearTimeout(tornaT); $('#b-centra').hidden = false; $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  const b = new maplibregl.LngLatBounds(); for (const p of nav.rt.pts) b.extend(p);
+  map.fitBounds(b, { padding: { top: 60, bottom: 60, left: innerWidth > 640 ? 440 : 40, right: 90 }, bearing: 0, pitch: 0, duration: 700 });
+});
+/* -------------------- Indicacions: tots els girs de la ruta (com Apple Maps) -------------------- */
+function textPas(p, rt) {
+  if (p.tipus === 'arrive') return p.parada ? (nav?.parada?.nom || T_('Parada')) : ((nav || prev)?.lloc?.nom || '');
+  const r = (p.dest.refs[0] || (p.ref || '').split(';')[0] || '');
+  if (p.dest.llocs.length) return (r ? r + ' · ' : '') + T_('En direcció a {lloc}', { lloc: p.dest.llocs.slice(0, 2).join(', ') });
+  return (r ? r + ' · ' : '') + (nomNet(p.nom, r) || '');
+}
+function obrePassos() {
+  const rt = nav?.rt || prev?.rt;
+  if (!rt) return;
+  const ara = nav ? (nav.idx ?? 0) + 1 : -1;
+  const files = [];
+  rt.passos.forEach((p, i) => {
+    if (i === 0 || p.mut) return;
+    const ant = rt.passos.slice(0, i).reverse().find((x) => !x.mut) || rt.passos[0];
+    const d = NAV.distText(Math.max(0, p.ini - ant.ini), LOC());
+    const cls = nav && i < ara ? ' fet' : i === ara ? ' ara' : '';
+    files.push(`<button class="pas${cls}" data-i="${i}"><span class="pas-ic">${iconaPas(p, '#FFFFFF')}</span><span class="pas-txt">`
+      + `<span class="pas-dist">${esc(d)} · ${esc(NAV.accio(p, T_))}</span><span class="pas-cap">${esc(textPas(p, rt))}</span></span></button>`);
+  });
+  const a = NAV.arribada(rt, nav ? nav.pr?.al || 0 : 0);
+  $('#passos-sub').textContent = T_('{n} girs', { n: files.length }) + ' · ' + NAV.distText(a.m, LOC()) + ' · ' + Math.round(a.s / 60) + ' min';
+  $('#passos-llista').innerHTML = files.join('');
+  $('#passos').hidden = false;
+  if (!nav) $('#previsio').hidden = true;
+  $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  $('#passos-llista .ara')?.scrollIntoView({ block: 'center' });
+}
+$('#b-passos').addEventListener('click', obrePassos);
+$('#b-passos-prev').addEventListener('click', obrePassos);
+const tancaPassos = () => { $('#passos').hidden = true; if (prev && !nav) $('#previsio').hidden = false; };
+$('#b-tanca-passos').addEventListener('click', tancaPassos);
+$('#passos-llista').addEventListener('click', (e) => {
+  const b = e.target.closest('.pas'); if (!b) return;
+  const rt = nav?.rt || prev?.rt, p = rt?.passos[+b.dataset.i];
+  if (!p?.loc) return;
+  tancaPassos();
+  if (nav) { seguint = false; vistaGeneral = true; clearTimeout(tornaT); $('#b-centra').hidden = false; }
+  map.flyTo({ center: p.loc, zoom: 17, pitch: 0, bearing: 0, duration: 900 });
+});
+$('#b-centra').addEventListener('click', () => { seguint = true; vistaGeneral = false; clearTimeout(tornaT); $('#b-centra').hidden = true; });
+let tornaT;
+function deixaDeSeguir() {
+  seguint = false; $('#b-centra').hidden = false;
+  clearTimeout(tornaT);
+  // al cap de 8 s sense tocar el mapa, la càmera torna al cotxe (si no s'ha triat «Vista general»)
+  tornaT = setTimeout(() => { if (nav && !seguint && !vistaGeneral) { seguint = true; $('#b-centra').hidden = true; } }, 8000);
+}
+let vistaGeneral = false;
+for (const ev of ['dragstart', 'rotatestart', 'pitchstart']) map.on(ev, (e) => { if (nav && e.originalEvent) deixaDeSeguir(); });
+map.on('zoomstart', (e) => { if (nav && e.originalEvent) deixaDeSeguir(); });
+$('#b-sim-vel').addEventListener('click', () => { if (!sim) return; sim.mult = sim.mult >= 8 ? 1 : sim.mult * 2; $('#b-sim-vel').textContent = '×' + sim.mult; });
+
+/* -------------------- Parada a mig camí: gasolineres (amb preu), carregadors, àrees de descans i cafès al llarg de la ruta -------------------- */
+const URL_CARB = 'https://energia.serviciosmin.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/FiltroProvincia/';
+let PROVINCIES = null;
+const gasMem = {};
+/** Gasolineres d'una província (es desen 3 h: el Ministeri actualitza els preus cada mitja hora però canvien poc). */
+async function gasProvincia(id) {
+  const k = 'xm.gas.' + id, ara = Date.now();
+  if (gasMem[id] && ara - gasMem[id].t < 3 * 3600e3) return gasMem[id].l;
+  try { const c = JSON.parse(localStorage.getItem(k) || 'null'); if (c && ara - c.t < 3 * 3600e3) { gasMem[id] = c; return c.l; } } catch {}
+  const l = DADES.gasolineres(await json(URL_CARB + id, { headers: { Accept: 'application/json' } }, 30000));
+  gasMem[id] = { t: ara, l };
+  try { localStorage.setItem(k, JSON.stringify(gasMem[id])); } catch {}
+  return l;
+}
+async function gasolineresZona(bb) {
+  PROVINCIES ||= await (await fetch('provincies.json')).json();
+  const ids = Object.entries(PROVINCIES).filter(([, b]) => b[0] < bb[2] && b[2] > bb[0] && b[1] < bb[3] && b[3] > bb[1]).map(([k]) => k).slice(0, 5);
+  const ll = await Promise.all(ids.map((id) => gasProvincia(id).catch(() => [])));
+  return ll.flat();
+}
+/** Llocs d'OpenStreetMap (Nominatim) al llarg de la ruta: trossos de ~12 km, 1 petició per segon (normes de Nominatim). */
+async function nominatimRuta(amenities, pts, cancel) {
+  const out = [], vistos = new Set();
+  for (let i = 0; i < pts.length - 1; i += 24) {
+    const [w, s2, e, n] = caixa(pts.slice(i, i + 25)), mg = 0.012;
+    for (const am of amenities) {
+      if (cancel()) return out;
+      const vb = [w - mg, n + mg, e + mg, s2 - mg].map((x) => x.toFixed(4)).join(',');
+      try {
+        for (const r of await json(`https://nominatim.openstreetmap.org/search?amenity=${am}&viewbox=${vb}&bounded=1&limit=40&format=jsonv2&accept-language=${I18N.llengua}`, {}, 12000)) {
+          if (vistos.has(r.osm_id)) continue;
+          vistos.add(r.osm_id);
+          out.push({ nom: r.name || '', lon: +r.lon, lat: +r.lat, lloc: (r.display_name || '').split(',').slice(1, 3).join(',').trim(), tipus: r.type });
+        }
+      } catch {}
+      await espera(1100);
+    }
+  }
+  return out;
+}
+const CAT_PARADA = {
+  gas: { nom: 'Gasolinera', fins: 80000, desvi: 2000 },
+  carrega: { nom: 'Carregador', fins: 50000, desvi: 1500, amenity: ['charging_station'] },
+  descans: { nom: 'Àrea de descans', fins: 80000, desvi: 400, amenity: ['rest_area'] },
+  menjar: { nom: 'Cafè o restaurant', fins: 24000, desvi: 1200, amenity: ['cafe', 'restaurant'] },
+};
+const NOM_COMB = { g95: 'Gasolina 95', g98: 'Gasolina 98', diesel: 'Gasoil', dieselPlus: 'Gasoil prèmium', glp: 'GLP' };
+let marquesParades = [], parCat = '', parN = 0;
+function obreParades() {
+  if (!nav) return;
+  $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  $('#parades').hidden = false; document.body.classList.add('parades-on');
+  cercaParades(AJ.combustible === 'electric' ? 'carrega' : 'gas');
+}
+function tancaParades() {
+  if (!$('#parades').hidden && nav) { seguint = true; vistaGeneral = false; $('#b-centra').hidden = true; }
+  parN++; parCat = '';
+  for (const m of marquesParades) m.remove(); marquesParades = [];
+  $('#parades').hidden = true; document.body.classList.remove('parades-on'); $('#parades-llista').innerHTML = '';
+}
+/** Llocs d'una categoria al llarg de la ruta, d'aquí a `fins` metres, els més propers primer (null: no queda prou ruta). */
+async function candidatsParada(cat, rt, al, fins, cancel) {
+  const c = CAT_PARADA[cat];
+  const pts = NAV.trosDavant(rt, al, fins, 500);
+  if (pts.length < 2) return null;
+  const [w, s2, e, nn] = caixa(pts), mg = 0.03;
+  let cands;
+  if (cat === 'gas') {
+    cands = (await gasolineresZona([w - mg, s2 - mg, e + mg, nn + mg])).filter((g) => g.preus[AJ.combustible])
+      .map((g) => ({ nom: g.nom || T_('Gasolinera'), lon: g.lon, lat: g.lat, lloc: g.poble, preu: g.preus[AJ.combustible], horari: g.horari }));
+  } else cands = await nominatimRuta(c.amenity, pts, cancel);
+  return cands.filter((x) => x.lon > w - mg && x.lon < e + mg && x.lat > s2 - mg && x.lat < nn + mg)
+    .map((x) => { const pr = NAV.progres(rt, [x.lon, x.lat]); return { ...x, al: pr.al, desvi: pr.d }; })
+    .filter((x) => x.al > al + 300 && x.al < al + fins && x.desvi < c.desvi)
+    .sort((a, b) => a.al - b.al).slice(0, 30);
+}
+async function cercaParades(cat) {
+  if (!nav) return;
+  const n = ++parN, c = CAT_PARADA[cat], rt = nav.rt, al = nav.pr?.al || (sim ? sim.al : 0);
+  parCat = cat;
+  document.querySelectorAll('#parades .pestanya').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.pc === cat)));
+  for (const m of marquesParades) m.remove(); marquesParades = [];
+  const box = $('#parades-llista');
+  box.innerHTML = `<div class="buit">${esc(T_('Buscant al llarg de la ruta…'))}</div>`;
+  if (cat === 'gas' && AJ.combustible === 'electric') { box.innerHTML = `<div class="buit">${esc(T_('El teu cotxe és elèctric: mira els carregadors.'))}</div>`; return; }
+  let l;
+  try { l = await candidatsParada(cat, rt, al, c.fins, () => n !== parN); }
+  catch { if (n === parN) box.innerHTML = `<div class="buit">${esc(T_('No es pot cercar ara (sense connexió?).'))}</div>`; return; }
+  if (n !== parN) return;
+  if (!l) { box.innerHTML = `<div class="buit">${esc(T_('Ja quasi hi som: no queda prou ruta per buscar-hi res.'))}</div>`; return; }
+  if (!l.length) { box.innerHTML = `<div class="buit">${esc(T_('No n\'he trobat cap a prop de la ruta.'))}</div>`; return; }
+  const barats = cat === 'gas' ? l.map((x) => x.preu).sort((a, b) => a - b).slice(0, 3) : [];
+  const ic = { gas: 'gas', carrega: 'carrega', descans: 'descans', menjar: 'menjar' }[cat];
+  box.innerHTML = (cat === 'gas' ? `<div class="par-nota">${esc(T_('Preus de {c} d\'avui (Ministeri)', { c: T_(NOM_COMB[AJ.combustible] || 'Gasolina 95') }))}</div>` : '')
+    + l.map((x, i) => {
+      const det = [T_('a {d}', { d: NAV.distText(x.al - al, LOC()) }), x.desvi > 150 ? T_('{d} fora de la ruta', { d: NAV.distText(x.desvi, LOC()) }) : '', x.lloc].filter(Boolean).join(' · ');
+      const preu = x.preu ? `<span class="preu${barats.includes(x.preu) ? ' barat' : ''}">${x.preu.toLocaleString(LOC(), { minimumFractionDigits: 3 })} €</span>` : '';
+      return `<div class="lloc" data-i="${i}"><span class="poi-ic ${ic}"></span><div class="l-text"><b>${esc(x.nom || T_(c.nom))}</b><small>${esc(det)}</small></div>${preu}<button class="ves mes" data-i="${i}" aria-label="${esc(T_('Afegeix'))}">+</button></div>`;
+    }).join('');
+  marquesParades = l.map((x, i) => {
+    const el = document.createElement('div'); el.className = `poi-ic poi-marca ${ic}`; el.title = x.nom;
+    el.addEventListener('click', (ev) => { ev.stopPropagation(); box.children[i + (cat === 'gas' ? 1 : 0)]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+    return new maplibregl.Marker({ element: el }).setLngLat([x.lon, x.lat]).addTo(map);
+  });
+  // El mapa ensenya on som i els llocs trobats (fins que es tanca el panell no torna a seguir el cotxe)
+  seguint = false; vistaGeneral = true; clearTimeout(tornaT); $('#b-centra').hidden = false;
+  const bb = new maplibregl.LngLatBounds(); const aqui = posActual(); bb.extend([aqui.lon, aqui.lat]);
+  for (const x of l.slice(0, 12)) bb.extend([x.lon, x.lat]);
+  map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
+  map.fitBounds(bb, { padding: paddingPanellNav(), bearing: 0, pitch: 0, duration: 600, maxZoom: 15 });
+  box.querySelectorAll('.lloc').forEach((el) => el.addEventListener('click', (ev) => {
+    const x = l[+el.dataset.i];
+    if (ev.target.closest('.ves')) afegeixParada({ nom: x.nom || T_(c.nom), lon: x.lon, lat: x.lat });
+    else { seguint = false; vistaGeneral = true; map.easeTo({ center: [x.lon, x.lat], zoom: 15, pitch: 0, padding: paddingPanellNav(), duration: 500 }); }
+  }));
+  return l;
+}
+function paddingPanellNav() {
+  const w = $('#parades').offsetWidth || 380;
+  return innerWidth >= 700 ? { top: 50, bottom: 50, left: w + 50, right: 80 } : { top: 60, bottom: Math.round(innerHeight * 0.62) + 20, left: 40, right: 40 };
+}
+/* Diverses parades: nav.parada és la propera i nav.mes les que vénen després (com a Apple Maps, «Afegeix una parada»). */
+const marquesMes = [];
+function pintaParades() {
+  if (!nav) return;
+  if (nav.parada) marcaParada.setLngLat([nav.parada.lon, nav.parada.lat]).addTo(map); else marcaParada.remove();
+  while (marquesMes.length) marquesMes.pop().remove();
+  (nav.mes || []).forEach((x, i) => {
+    const el = document.createElement('div'); el.className = 'parada-mes'; el.textContent = String(i + 2);
+    marquesMes.push(new maplibregl.Marker({ element: el }).setLngLat([x.lon, x.lat]).addTo(map));
+  });
+  $('#b-treu-parada').hidden = !nav.parada;
+  $('#b-ordena').hidden = !(nav.mes || []).length;
+}
+async function afegeixParada(l) {
+  if (!nav) return;
+  const x = { nom: l.nom, lon: l.lon, lat: l.lat };
+  nav.mes ||= [];
+  if (nav.parada) nav.mes.push(x); else nav.parada = x;
+  tancaParades();
+  pintaParades();
+  seguint = true; $('#b-centra').hidden = true;
+  toast(T_('Parada afegida: {n}', { n: l.nom }));
+  desaEnCurs();
+  await recalcula(posActual(), true, '');
+}
+$('#b-parada').addEventListener('click', obreParades);
+$('#b-tanca-parades').addEventListener('click', tancaParades);
+document.querySelectorAll('#parades .pestanya').forEach((b) => b.addEventListener('click', () => cercaParades(b.dataset.pc)));
+$('#b-treu-parada').addEventListener('click', () => {
+  if (!nav) return;
+  nav.parada = (nav.mes || []).shift() || null; pintaParades(); $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  desaEnCurs();
+  recalcula(posActual(), true, '');
+});
+
+/** Ordena les parades pel camí més curt (fins a 7, totes les combinacions; amb més, la més propera cada vegada). */
+async function ordenaParades() {
+  $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  if (!nav?.parada || !(nav.mes || []).length) return;
+  const aqui = posActual(), ini = [aqui.lon, aqui.lat], fi = [nav.lloc.lon, nav.lloc.lat];
+  const totes = [nav.parada, ...nav.mes], d = (a, b) => NAV.dist(a, b);
+  const llarg = (o) => { let s = 0, ant = ini; for (const x of o) { s += d(ant, [x.lon, x.lat]); ant = [x.lon, x.lat]; } return s + d(ant, fi); };
+  let millor = totes, best = llarg(totes);
+  if (totes.length <= 7) {
+    const perm = (v, k = 0) => {
+      if (k === v.length) { const l = llarg(v); if (l < best - 1) { best = l; millor = v.slice(); } return; }
+      for (let i = k; i < v.length; i++) { [v[k], v[i]] = [v[i], v[k]]; perm(v, k + 1); [v[k], v[i]] = [v[i], v[k]]; }
+    };
+    perm(totes.slice());
+  } else {
+    const resta = totes.slice(), o = []; let ant = ini;
+    while (resta.length) { let j = 0; resta.forEach((x, i) => { if (d(ant, [x.lon, x.lat]) < d(ant, [resta[j].lon, resta[j].lat])) j = i; }); o.push(resta[j]); ant = [resta[j].lon, resta[j].lat]; resta.splice(j, 1); }
+    if (llarg(o) < best - 1) { millor = o; best = llarg(o); }
+  }
+  const abans = llarg(totes);
+  if (millor === totes || abans - best < 200) { toast(T_('Les parades ja estan en el millor ordre.'), 4000); return; }
+  const vell = { parada: nav.parada, mes: nav.mes, m: nav.rt.m - (nav.pr?.al || 0) };
+  nav.parada = millor[0]; nav.mes = millor.slice(1); pintaParades(); desaEnCurs();
+  await recalcula(posActual(), true, '');
+  if (!nav) return;
+  // Amb la distància de veritat per carretera: si no hi guanya, es deixa com estava
+  const guany = vell.m - nav.rt.m;
+  if (guany < 200) { nav.parada = vell.parada; nav.mes = vell.mes; pintaParades(); desaEnCurs(); await recalcula(posActual(), true, ''); toast(T_('Les parades ja estan en el millor ordre.'), 4000); return; }
+  const t = () => T_('He ordenat les parades: {d} menys.', { d: NAV.distVeu(Math.round(guany / 100) * 100, T_, LOC()) });
+  toast(t(), 5000); diu(t, 'radar');
+}
+$('#b-ordena').addEventListener('click', ordenaParades);
+
+/* -------------------- Propostes: descansar als trajectes llargs, aparcar a l'arribada i els trajectes de cada dia -------------------- */
+let propActiva = null, propT = 0;
+function proposta(o) {
+  propActiva = o;
+  $('#prop-titol').textContent = o.titol; $('#prop-nom').textContent = o.nom; $('#prop-det').textContent = o.det || '';
+  $('#prop-si').textContent = o.si || T_('Ves-hi'); $('#prop-no').textContent = T_('No');
+  $('#proposta').hidden = false;
+  clearTimeout(propT); propT = setTimeout(tancaProposta, o.ms || 30000);
+}
+function tancaProposta() { clearTimeout(propT); propActiva = null; const el = document.getElementById('proposta'); if (el) el.hidden = true; }
+$('#prop-no').addEventListener('click', tancaProposta);
+$('#prop-si').addEventListener('click', () => { const o = propActiva; tancaProposta(); o?.fer(); });
+
+/** Cada posició de la ruta: quan toca, proposa descansar (cap a les 2 h de conduir) o un aparcament (quan falten 5 min). */
+function propostes(al, a, vel, p) {
+  if (!nav) return;
+  // Aturat més de 10 minuts: ja has descansat (es torna a comptar)
+  if (!p.sim) {
+    if (vel < 1) { if (!nav.aturatDes) nav.aturatDes = Date.now(); else if (Date.now() - nav.aturatDes > 600000) { nav.t0 = Date.now(); nav.descansDit = false; } }
+    else nav.aturatDes = 0;
+  }
+  bateriaNav(al);
+  if (propActiva) return;
+  if (nav.bat != null && !nav.carregaDit && !nav.parada && a.m / 1000 > nav.bat - autonomia() * 0.1 && nav.bat < Math.max(80, autonomia() * 0.3)) {
+    nav.carregaDit = true; proposaCarrega(al, a); return;
+  }
+  if (AJ.descans && !nav.descansDit && !nav.parada && a.s > 1200) {
+    const cond = nav.simula ? NAV.arribada(nav.rt, 0).s - a.s - nav.condZero : (Date.now() - nav.t0) / 1000;
+    if (cond > 6600) { nav.descansDit = true; proposaDescans(al); return; }
+  }
+  if (AJ.aparcaDesti && !nav.aparcaDit && !nav.aPeu && a.s < 300 && a.m > 400) { nav.aparcaDit = true; proposaAparcament(); }
+}
+/** Una àrea de descans (o, si no n'hi ha, un cafè o una gasolinera) dels propers 30 km. */
+async function proposaDescans(al) {
+  const rt = nav.rt, cats = ['descans', 'menjar', AJ.combustible === 'electric' ? 'carrega' : 'gas'];
+  let x = null, cat = '';
+  for (const k of cats) {
+    let l = null;
+    try { l = await candidatsParada(k, rt, al, 30000, () => !nav || nav.rt !== rt); } catch {}
+    if (!nav || nav.rt !== rt) return;
+    x = (l || []).find((y) => y.al > al + 1500);
+    if (x) { cat = k; break; }
+  }
+  if (!x) {
+    toast(T_('Portes gairebé 2 hores conduint: quan puguis, para a descansar.'), 8000);
+    diu(() => T_('Portes gairebé dues hores conduint. Quan puguis, para a descansar.'), 'radar');
+    return;
+  }
+  const nom = x.nom || T_(CAT_PARADA[cat].nom), dm = x.al - al;
+  proposta({ titol: T_('Portes gairebé 2 hores conduint'), nom, det: [x.nom ? T_(CAT_PARADA[cat].nom) : '', T_('a {d}', { d: NAV.distText(dm, LOC()) }), x.lloc || ''].filter(Boolean).join(' · '),
+    si: T_('Para-hi'), fer: () => afegeixParada({ nom, lon: x.lon, lat: x.lat }) });
+  diu(() => T_('Portes gairebé dues hores conduint. {n} és a {d}. Vols parar-hi?', { n: nom, d: NAV.distVeu(dm, T_, LOC()) }), 'radar');
+}
+/** Aparcaments públics a menys de `radi` metres d'un punt (OpenStreetMap), els més a prop primer. */
+async function aparcamentsA(lon, lat, radi = 600) {
+  const dg = radi / 111000, dl = dg / Math.cos(lat * Math.PI / 180);
+  const vb = [lon - dl, lat + dg, lon + dl, lat - dg].map((x) => x.toFixed(5)).join(',');
+  const r = await json(`https://nominatim.openstreetmap.org/search?amenity=parking&viewbox=${vb}&bounded=1&limit=40&format=jsonv2&extratags=1&accept-language=${I18N.llengua}`, {}, 10000);
+  return r.map((x) => {
+    const e = x.extratags || {};
+    return { nom: x.name || '', lon: +x.lon, lat: +x.lat, d: NAV.dist([lon, lat], [+x.lon, +x.lat]), gratis: e.fee === 'no', pagament: e.fee === 'yes',
+      priv: /private|customers|permit|^no$|delivery/.test(e.access || ''), sota: /underground|multi-storey/.test(e.parking || '') };
+  }).filter((x) => !x.priv && x.d <= radi).sort((a, b) => (a.d + (a.nom ? 0 : 150)) - (b.d + (b.nom ? 0 : 150)));
+}
+async function proposaAparcament() {
+  const lloc = nav.lloc;
+  let l;
+  try { l = await aparcamentsA(lloc.lon, lloc.lat); } catch { return; }
+  if (!nav || nav.lloc !== lloc || !l.length || l.some((x) => x.d < 40)) return;   // la destinació ja és un aparcament
+  const x = l[0], nom = x.nom || T_('Aparcament');
+  const det = [T_('a {d} de la destinació', { d: NAV.distText(x.d, LOC()) }), x.gratis ? T_('gratuït') : x.pagament ? T_('de pagament') : '', x.sota ? T_('soterrani') : ''].filter(Boolean).join(' · ');
+  proposta({ titol: T_('Aparcament a prop de la destinació'), nom, det, si: T_('Ves-hi'), fer: () => anaAparcament(x, nom) });
+  diu(() => T_('Hi ha un aparcament a {d} de la destinació. Vols anar-hi?', { d: NAV.distVeu(x.d, T_, LOC()) }), 'radar');
+}
+/** La destinació passa a ser l'aparcament; en arribar et diu quant et queda a peu. */
+function anaAparcament(x, nom) {
+  if (!nav) return;
+  nav.aPeu = { nom: nav.lloc.nom, lon: nav.lloc.lon, lat: nav.lloc.lat };
+  nav.lloc = { nom, lon: x.lon, lat: x.lat, lloc: T_('Aparcament') };
+  desti.setLngLat([x.lon, x.lat]);
+  desaEnCurs();
+  recalcula(posActual(), true, () => T_('Canvio la destinació: {n}.', { n: nom }));
+}
+
+/* Trajectes de cada dia: Mapes recorda on vas i a quina hora. Si obres l'app a l'hora d'un trajecte habitual (o, els feiners,
+   al matí a casa o a la tarda a la feina), et diu quant trigaràs i si hi ha retencions, sense haver de posar la destinació. */
+const viatges = () => { try { return JSON.parse(localStorage.getItem('xm.viatges') || '[]'); } catch { return []; } };
+function registraViatge(lloc, o) {
+  if (!lloc || NAV.dist(o, [lloc.lon, lloc.lat]) < 1000) return;
+  const v = viatges(), ara = new Date();
+  v.push({ lloc: net(lloc), o: [+o[0].toFixed(5), +o[1].toFixed(5)], dia: ara.getDay(), min: ara.getHours() * 60 + ara.getMinutes(), t: Date.now() });
+  try { localStorage.setItem('xm.viatges', JSON.stringify(v.slice(-200))); } catch {}
+}
+const feiner = (d) => d >= 1 && d <= 5;
+function destiHabitual(aqui, ara = new Date()) {
+  const min = ara.getHours() * 60 + ara.getMinutes(), dia = ara.getDay(), cands = [], on = [aqui.lon, aqui.lat];
+  const dist = (l) => (l ? NAV.dist(on, [l.lon, l.lat]) : Infinity);
+  // Après: el mateix destí, sortint d'aquí, en un dia del mateix tipus (feiner o festiu) i a la mateixa hora (±1 h), 2 cops o més
+  const grups = new Map();
+  for (const v of viatges()) {
+    const dm = Math.abs(v.min - min);
+    if (feiner(v.dia) !== feiner(dia) || Math.min(dm, 1440 - dm) > 60 || NAV.dist(v.o, on) > 700) continue;
+    const k = v.lloc.lat.toFixed(3) + ',' + v.lloc.lon.toFixed(3), g = grups.get(k) || { lloc: v.lloc, n: 0 };
+    g.n++; g.lloc = v.lloc; grups.set(k, g);
+  }
+  for (const g of grups.values()) if (g.n >= 2) cands.push(g);
+  // Casa i Feina, des del primer dia: els feiners, al matí de casa a la feina i a la tarda de la feina a casa
+  if (feiner(dia) && LLOCS.casa && LLOCS.feina) {
+    if (min >= 330 && min <= 630 && dist(LLOCS.casa) < 400) cands.push({ lloc: LLOCS.feina, n: 1, nom: T_('Feina') });
+    if (min >= 900 && min <= 1260 && dist(LLOCS.feina) < 400) cands.push({ lloc: LLOCS.casa, n: 1, nom: T_('Casa') });
+  }
+  return cands.filter((c) => dist(c.lloc) > 1000).sort((a, b) => b.n - a.n)[0] || null;
+}
+let habitualMirat = 0;
+let habitualCotxe = false;   // s'ha obert en pujar al cotxe: proposa el trajecte encara que ja s'hagi dit fa poc
+async function comprovaHabitual(forca = false) {
+  if (!AJ.habitual || nav || prev || !jo || !$('#reprendre').hidden || propActiva) return;
+  if (!forca && Date.now() - habitualMirat < 30 * 60000) return;
+  habitualMirat = Date.now();
+  const c = destiHabitual(jo);
+  if (!c) return;
+  const k = 'xm.habDit:' + c.lloc.lat.toFixed(3) + ',' + c.lloc.lon.toFixed(3);
+  if (!forca && Date.now() - (+localStorage.getItem(k) || 0) < 6 * 3600000) return;   // com a molt un cop cada 6 h
+  let rt;
+  try { rt = await calcula([jo.lon, jo.lat], [c.lloc.lon, c.lloc.lat], opc, null, 0); } catch { return; }
+  if (AJ.obres) { try { const l = await carregaAvisos(caixa([rt.pts[0], rt.pts[rt.pts.length - 1]])); rt.avisos = NAV.avisosRuta(rt, l); rt.transit = NAV.transitRuta(rt, rt.avisos); } catch {} }
+  if (nav || prev || propActiva) return;
+  try { localStorage.setItem(k, String(Date.now())); } catch {}
+  const retard = NAV.retardDes(rt, 0), av = (rt.avisos || [])[0];
+  const estat = retard >= 120 ? T_('+{m} min per retencions', { m: Math.round(retard / 60) })
+    : av ? titolAvis(av) + (av.via ? ' · ' + av.via : '') : T_('Sense retencions conegudes');
+  proposta({ titol: T_('El teu trajecte de cada dia'), nom: c.nom || c.lloc.nom,
+    det: durada(tempsRuta(rt)) + ' · ' + T_('Arribada {h}', { h: hora(NAV.arribada(rt, 0).hora) }) + ' · ' + estat,
+    si: T_('Ves-hi'), fer: () => vesDirecte({ ...c.lloc }), ms: 60000 });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => comprovaHabitual(), 2000); });
+
+/* -------------------- Compartir l'hora d'arribada (amb un enllaç per veure on ets en directe) -------------------- */
+// El seguiment en directe és el de Xoriguer Senderisme (api.xoriguer.dev, la pàgina dura 24 h). Cada mòbil té un codi secret.
+const API_DIRECTE = 'https://api.xoriguer.dev/api/sender/directe';
+function codiSecret() {
+  let c = localStorage.getItem('xm.codi');
+  if (!/^[0-9A-Z]{20}$/.test(c || '')) {
+    const A = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    c = [...crypto.getRandomValues(new Uint8Array(20))].map((x) => A[x % 36]).join('');
+    localStorage.setItem('xm.codi', c);
+  }
+  return c;
+}
+const postJson = (u, o) => json(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o) }, 10000);
+function enviaDirecte(p) {
+  if (!nav?.directe || !p || Date.now() - nav.directeT < 60000) return;
+  nav.directeT = Date.now();
+  postJson(API_DIRECTE + '/posa', { id: nav.directe.id, clau: nav.directe.clau, lat: p.lat, lon: p.lon, acc: p.acc || 10 }).catch(() => {});
+}
+async function comparteixText(t, titol) {
+  if (NATIU) { try { await NP.comparteix.text({ text: t, titol }); return; } catch (e) { console.warn('Comparteix:', e); } }
+  if (navigator.share) { try { await navigator.share({ text: t }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(t); toast(T_('Copiat: enganxa-ho on vulguis.')); } catch { prompt(titol, t); }
+}
+$('#b-comparteix').addEventListener('click', async () => {
+  $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert');
+  if (!nav) return;
+  const a = NAV.arribada(nav.rt, nav.pr?.al || 0), pos = posActual();
+  if (!nav.directe) {
+    try { nav.directe = await postJson(API_DIRECTE + '/obre', { s: codiSecret(), nom: '' }); nav.directeT = 0; enviaDirecte(pos); }
+    catch (e) { console.warn('Directe:', e); }
+  }
+  if (!nav) return;
+  const u = nav.directe ? 'https://xoriguer.dev/xoriguer-senderisme/directe.html#' + nav.directe.id
+    : `https://www.openstreetmap.org/?mlat=${pos.lat.toFixed(5)}&mlon=${pos.lon.toFixed(5)}#map=14/${pos.lat.toFixed(5)}/${pos.lon.toFixed(5)}`;
+  const t = T_('Arribo a {lloc} cap a les {h} (d\'aquí a {min}).', { lloc: nav.lloc.nom, h: hora(a.hora), min: durada(a.s) }) + ' '
+    + (nav.directe ? T_('Mira on sóc en directe: {u}', { u }) : T_('Ara sóc aquí: {u}', { u }));
+  comparteixText(t, T_('Comparteix l\'arribada'));
+});
+
+function pasSim() {
+  if (!nav || !sim) return;
+  const rt = nav.rt, p = rt.passos[NAV.pasActual(rt, sim.al)];
+  const lim = NAV.limitA(rt, sim.al);
+  const v = Math.min(lim ? lim / 3.6 : 40, Math.max(6, NAV.velPas(p) * 1.05));
+  sim.al = Math.min(rt.m, sim.al + v * 0.2 * sim.mult);
+  const q = NAV.puntA(rt, sim.al);
+  posicio({ lon: q.pt[0], lat: q.pt[1], vel: v, rumb: q.rumb, acc: 5, t: Date.now(), sim: true }, 200);
+}
+
+/** Marge de la càmera perquè el cotxe quedi sempre a la vista, a la part de baix de l'espai lliure de targetes, i el
+ *  recorregut del davant (cap amunt) no quedi tapat. Es mesura cada cop: les targetes canvien d'alçada. */
+let areaCotxe = null;   // { l, t, r, b } en px CSS: la part del mapa que no tapen les targetes d'Android Auto
+function padding() {
+  if (COTXE) {
+    const a = areaCotxe || { l: 0, t: 0, r: innerWidth, b: innerHeight }, alt = a.b - a.t;
+    return { left: a.l, right: Math.max(0, innerWidth - a.r), top: Math.round(a.t + alt * 0.44), bottom: Math.max(0, innerHeight - a.b) };
+  }
+  const H = innerHeight, W = innerWidth, r = (sel) => { const el = $(sel); return el && !el.hidden && el.offsetParent ? el.getBoundingClientRect() : null; };
+  if (W > 640) {
+    // Targetes a l'esquerra: el cotxe va a l'espai de la dreta, al 70 % de l'alçada (per sobre del nom de la via)
+    const esq = Math.round(($('.nav-esq').offsetWidth || 390) + 24), via = r('#via-actual');
+    const baix = via ? Math.round(H - via.top + 10) : 0;
+    const lliure = H - baix;
+    return { top: Math.round(lliure * 0.4), bottom: baix, left: esq, right: 70 };
+  }
+  // Vertical: entre la targeta de gir (i l'avís de radar) de dalt i la d'arribada / nom de la via de baix
+  let dalt = 0, baix = H;
+  for (const sel of ['#maniobra', '#radar-avis']) { const b = r(sel); if (b) dalt = Math.max(dalt, b.bottom); }
+  for (const sel of ['#arribada', '#via-actual', '#menu-nav']) { const b = r(sel); if (b) baix = Math.min(baix, b.top); }
+  dalt += 8; baix -= 12;
+  const lliure = Math.max(120, baix - dalt);
+  // el centre del marge queda al 72 % de l'espai lliure: molt recorregut al davant i el cotxe ben visible
+  return { top: Math.round(dalt + lliure * 0.44), bottom: Math.round(H - baix), left: 0, right: 0 };
+}
+
+/** Cada posició nova (GPS o simulació). */
+/* Sense ruta: el cotxe (o el punt, si està aturat) surt igualment i el mapa el segueix, com Apple Maps.
+   Si es mou el mapa amb el dit, deixa de seguir fins que es toca «On soc». */
+let segueixLliure = true;
+function posicioLliure(p) {
+  const mou = (p.vel || 0) > 2.5 && p.rumb != null;
+  elCotxe.classList.toggle('quiet', !mou);
+  cotxe.setLngLat([p.lon, p.lat]).setRotation(mou ? p.rumb : 0);
+  if (!cotxe._map) cotxe.addTo(map);
+  if (!segueixLliure || prev || xipActiu || !$('#cerca-res').hidden) return;
+  if (mou) map.easeTo({ center: [p.lon, p.lat], bearing: p.rumb, pitch: 45, zoom: map.getZoom() < 14.5 ? 15.5 : map.getZoom(), duration: 1000, easing: (t) => t });
+  else map.easeTo({ center: [p.lon, p.lat], duration: 600 });
+}
+for (const ev of ['dragstart', 'rotatestart', 'pitchstart']) map.on(ev, (e) => { if (!nav && e.originalEvent) segueixLliure = false; });
+
+function posicio(p, durada = 1000) {
+  if (!nav) { posicioLliure(p); return; }
+  // Sortint d'un túnel el GPS torna amb molt d'error: es continua amb la posició estimada fins que torna a ser bo
+  if (!p.sim) {
+    nav.lectura = Date.now();
+    // Una lectura real que diu que estem aturats (pàrquing, semàfor, garatge): s'acaba l'estimació del túnel
+    if (nav.tunel && p.vel != null && p.vel < 2) { nav.tunel = false; nav.ultimFix = 0; }
+    else if (nav.tunel && (p.acc || 0) > 50 && Date.now() - nav.ultimFix < 180000) return;
+  }
+  const rt = nav.rt, pt = [p.lon, p.lat];
+  const pr = NAV.progres(rt, pt, nav.pr);
+  const vel = Math.max(0, p.vel || 0);
+  // Fora de la ruta: 3 posicions seguides a més de 45 m → es recalcula.
+  // (només compten les posicions precises: una d'imprecisa no fa recalcular)
+  if (!p.sim && pr.d > Math.max(45, (p.acc || 0) * 1.2)) { if ((p.acc || 0) <= 35) nav.fora++; } else nav.fora = 0;
+  nav.pr = pr.d < 60 || p.sim ? pr : nav.pr;
+  if (nav.fora >= 3) recalcula(p);
+  const enRuta = nav.fora === 0 && pr.d < 60;
+  if (!p.sim && enRuta) { nav.ultimFix = Date.now(); nav.alFix = pr.al; nav.velFix = vel; nav.tunel = false; }
+  if (nav.directe) enviaDirecte(p);
+  const on = enRuta ? pr.pt : pt, rumb = enRuta ? pr.rumb : (p.rumb ?? map.getBearing());
+  cotxe.setLngLat(on).setRotation(rumb);
+  if (seguint) {
+    const zoom = vel > 25 ? 15.2 : vel > 14 ? 16 : 16.8;
+    // Mode estalvi: sense animació, el mapa es mou cada 2 s (el que gasta és pintar-lo 60 vegades per segon)
+    if (estalvi()) { if (Date.now() - (nav.camT || 0) >= 2000 || p.sim) { nav.camT = Date.now(); map.jumpTo({ center: on, bearing: rumb, pitch: 45, zoom, padding: padding() }); } }
+    else map.easeTo({ center: on, bearing: rumb, pitch: 55, zoom, padding: padding(), duration: durada, easing: (t) => t });
+  }
+  // Velocitat i límit
+  const kmh = Math.round(vel * 3.6), lim = enRuta ? NAV.limitA(rt, pr.al) : 0;
+  // Com CarPlay: només el senyal del límit; la velocitat surt (en vermell) només si te'l passes
+  $('#vel').hidden = !(lim && kmh > lim + 3); $('#vel-n').textContent = kmh;
+  $('#limit').hidden = !lim; $('#limit-n').textContent = lim || '';
+  if (!(p.sim && sim)) avisVel(kmh, lim);
+  if (!enRuta) return;
+  const al = pr.al;
+  // Arribada
+  const a = NAV.arribada(rt, al);
+  $('#arr-hora').textContent = hora(a.hora); $('#arr-min').textContent = Math.round(a.s / 60);
+  $('#arr-km').textContent = (a.m < 10000 ? Math.round(a.m / 100) / 10 : Math.round(a.m / 1000)).toLocaleString(LOC());
+  if (a.m < 25 && !nav.arribat) {
+    nav.arribat = true;
+    if (!nav.simula && AJ.aparca) desaAparcat(p.lon, p.lat, 'arribada');
+    const aPeu = nav.aPeu, dPeu = aPeu ? NAV.dist([p.lon, p.lat], [aPeu.lon, aPeu.lat]) : 0;
+    // «Has arribat» ja l'ha pogut dir l'avís del darrer pas: no es repeteix
+    const jaDit = nav.dits.has(rt.passos.length - 1 + ':ara');
+    diu(() => ((jaDit ? '' : NAV.accio(rt.passos[rt.passos.length - 1], T_) + '. ') + (aPeu ? T_('{n} és a {d} a peu.', { n: aPeu.nom, d: NAV.distVeu(dPeu, T_, LOC()) }) : '')).trim());
+    setTimeout(() => { if (nav?.arribat) acaba(); }, 6000);
+    return;
+  }
+  // Maniobra següent
+  const idx = NAV.pasActual(rt, al), seg = rt.passos[idx + 1];
+  // Parada feta: ja no es torna a passar per allà si cal recalcular
+  if (nav.parada) { const ip = rt.passos.findIndex((x) => x.parada); if (ip >= 0 && idx >= ip) { nav.t0 = Date.now(); nav.condZero = NAV.arribada(rt, 0).s - a.s; nav.descansDit = false; nav.parada = (nav.mes || []).shift() || null; pintaParades(); desaEnCurs(); if (nav.parada) recalcula(posActual(), true, ''); } }
+  zbeNav(al); avisosNav(al, vel); propostes(al, a, vel, p); if (AJ.meteo) meteoNav(al, a);
+  if (!seg) return;
+  const m = seg.ini - al;
+  if (idx !== nav.idx) {
+    const cur = rt.passos[idx], via = (cur.nom || '').split(';')[0].trim() || (cur.ref || '').split(';')[0];
+    $('#via-actual').hidden = !via; $('#via-actual').textContent = via;
+  }
+  if (idx !== nav.idx) { nav.idx = idx; pintaManiobra(rt, idx); if (m > 4000 && rt.passos[idx].tipus !== 'depart') segueix(rt.passos[idx], m); }
+  $('#man-dist').textContent = NAV.distText(m, LOC());
+  if (COTXE) estatCotxe(rt, idx, seg, m, a, lim);
+  if (NATIU) notificaGir(idx, seg, m, a);
+  // Veu
+  // La veu natural tarda 1-2 s a començar: s'avisa una mica abans perquè la frase arribi a temps
+  const retard = NATIU && AJ.neural !== false && neuralEstat[llVeu()]?.instalada ? vel * 1.5 : 0;
+  let quan = NAV.avisToca(seg, idx + 1, Math.max(0, m - retard), Math.max(vel, NAV.velPas(rt.passos[idx]) * 0.9), nav.dits);
+  // Mode tranquil: el primer avís de lluny només a les sortides d'autovia; a la resta, només «a prop» i «ara»
+  if (quan === 'lluny' && AJ.parla === 'tranquil' && !NAV.esSortida(seg)) { nav.dits.add(idx + 1 + ':lluny'); quan = null; }
+  if (quan) {
+    nav.dits.add(idx + 1 + ':' + quan);
+    if (quan === 'ara') nav.dits.add(idx + 1 + ':aprop'), nav.dits.add(idx + 1 + ':lluny');
+    if (quan === 'aprop') nav.dits.add(idx + 1 + ':lluny');
+    const p2 = AJ.parla === 'tot' || (AJ.parla === 'tranquil' && NAV.esSortida(seg)) ? seg : { ...seg, carrils: null };
+    diu(() => NAV.frase(p2, m, quan, T_, LOC(), rt.passos[idx + 2], NAV.ordreSemafor(rt, al, seg), NAV.sortidesPerPassar(seg, al)));
+  }
+  // A punt de passar una sortida que no és la bona: «Aquesta no, és la següent» (uns 6 s abans, com a mínim 120 m)
+  const falsa = NAV.esSortida(seg) ? NAV.sortidaFalsa(seg, al, Math.max(120, vel * 6)) : null;
+  if (falsa && !nav.dits.has('falsa:' + Math.round(falsa.al))) {
+    nav.dits.add('falsa:' + Math.round(falsa.al));
+    const t = () => (falsa.queden ? T_('Aquesta sortida no: continua.') : T_('Aquesta sortida no: és la següent.'));
+    toast(t(), 5000);
+    diu(t);
+  }
+  radars(al, vel);
+  avisLimit(rt, al, vel, lim);
+}
+/* -------------------- Avís de velocitat: xiulet (o veu) si es passa el límit més del marge durant 3 s; cada 30 s com a molt -------------------- */
+let excesDes = 0, excesDit = 0;
+function avisVel(kmh, lim) {
+  const marge = +AJ.margeVel || 0;
+  $('#limit').classList.toggle('passat', !!lim && kmh > lim + marge);
+  if (!lim || AJ.avisVel === 'no' || kmh <= lim + marge) { excesDes = 0; return; }
+  const ara = Date.now();
+  if (!excesDes) excesDes = ara;
+  if (ara - excesDes < 3000 || ara - excesDit < 30000) return;
+  excesDit = ara;
+  if (AJ.avisVel === 'veu') diu(() => T_('Vas massa de pressa: el límit és {l}.', { l: lim }), 'radar');
+  else xiulet();
+}
+function xiulet() {
+  if (silenci || AJ.parla === 'res') return;
+  if (COTXE) { window.XMCotxe.xiulet(); return; }
+  if (NATIU) { NP.veu.avisa({ text: '', sortida: AJ.sortida || 'auto', idioma: llVeu(), xiulets: 2, vibra: false, volumMax: true }).catch(() => {}); return; }
+  try {
+    const ac = xiulet.ac || (xiulet.ac = new (window.AudioContext || window.webkitAudioContext)());
+    for (let i = 0; i < 2; i++) {
+      const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime + i * 0.26;
+      o.frequency.value = 1320; o.connect(g); g.connect(ac.destination);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.5, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+      o.start(t); o.stop(t + 0.18);
+    }
+  } catch {}
+}
+function segueix(p, m) {
+  const via = (p.ref || '').split(';')[0] || p.nom;
+  if (via) setTimeout(() => diu(() => T_('Continua per {via} durant {d}.', { via, d: NAV.distVeu(m, T_, LOC()) })), 2500);
+}
+
+function refHtml(r) {
+  const c = /^(AP?|E|B-[12]\d)-?/.test(r) && !/^N-/.test(r) ? 'blau' : /^N-/.test(r) ? 'vermell' : 'blanc';
+  return `<span class="ref ${c}">${esc(r)}</span>`;
+}
+/** Nom de la via sense el codi al davant, quan ja es mostra la placa del codi («C-37 Variant de Valls» → «Variant de Valls»). */
+function nomNet(nom, ref) {
+  const r = (ref || '').split(';')[0].trim();
+  const n = (nom || '').split(';')[0].trim();   // OSM: «Carretera Bilbao; Tarragona» → només el primer nom
+  if (!n || !r) return n;
+  if (n === r) return '';
+  if (n.toLowerCase().startsWith(r.toLowerCase())) return n.slice(r.length).replace(/^[\s\-–·:,]+/, '');
+  return n;
+}
+/* El gir fora de l'app (com Google Maps): a la notificació i a la pantalla de bloqueig, amb la fletxa, la distància,
+   el carrer i l'hora d'arribada. Només s'envia quan canvia el que es veu (la distància arrodonida) o cada 10 s. */
+const notiGir = { clau: '', t: 0, icona: null, idIcona: -1 };
+async function notificaGir(idx, seg, m, a) {
+  const dist = NAV.distText(m, LOC()), clau = idx + '|' + dist;
+  if (clau === notiGir.clau && Date.now() - notiGir.t < 10000) return;
+  notiGir.clau = clau; notiGir.t = Date.now();
+  if (notiGir.idIcona !== idx) { notiGir.idIcona = idx; notiGir.icona = await pngIcona(iconaPas(seg, '#FFFFFF')); }
+  const cap = textNet($('#man-cap').innerHTML) || NAV.accio(seg, T_);
+  NP.nav.gir({ titol: dist + ' · ' + NAV.accio(seg, T_), text: cap,
+    sub: T_('Arribada {h}', { h: hora(a.hora) }) + ' · ' + Math.round(a.s / 60) + ' min', icona: notiGir.icona }).catch(() => {});
+}
+/** Una fletxa SVG en PNG (per a la notificació): blanca sobre un cercle gris fosc, com la targeta del gir. */
+function pngIcona(svg) {
+  return new Promise((res) => {
+    const img = new Image(), mida = 128;
+    img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = mida;
+      const x = c.getContext('2d');
+      x.fillStyle = '#444D51'; x.beginPath(); x.arc(mida / 2, mida / 2, mida / 2, 0, Math.PI * 2); x.fill();
+      x.drawImage(img, mida * 0.2, mida * 0.2, mida * 0.6, mida * 0.6);
+      try { res(c.toDataURL('image/png')); } catch { res(null); }
+    };
+    img.onerror = () => res(null);
+    const s = svg.includes('xmlns') ? svg : svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(s);
+  });
+}
+/* Finestra flotant (imatge sobre imatge): en sortir de Mapes amb una ruta en marxa, només queda el gir, en gran. */
+window.XM_pip = (dins) => {
+  document.body.classList.toggle('pip', !!dins);
+  if (!dins && nav) setTimeout(() => map.resize(), 300);
+};
+function pintaManiobra(rt, idx) {
+  // «Després»: la maniobra següent de veritat (no els canvis de nom, que no es diuen)
+  const p = rt.passos[idx + 1], p2 = rt.passos.slice(idx + 2).find((x) => !x.mut);
+  $('#man-icona').innerHTML = iconaPas(p, '#FFFFFF');
+  $('#man-semafor').hidden = !p.semafor;
+  const ex = p.exit ? p.exit.split(';')[0] : '';
+  $('#man-sortida').hidden = !ex; $('#man-sortida').textContent = ex ? T_('Sortida {n}', { n: ex }) : '';
+  let cap = '';
+  if (p.tipus === 'arrive') cap = esc(p.parada ? (nav.parada?.nom || T_('Parada')) : nav.lloc.nom);
+  // Com Apple Maps: si el cartell diu cap on va, només «En direcció a León»; si només hi ha el codi, el codi.
+  else if (p.dest.llocs.length) cap = esc(T_('En direcció a {lloc}', { lloc: p.dest.llocs.slice(0, 2).join(', ') }));
+  else if (p.dest.refs.length) cap = p.dest.refs.slice(0, 2).map(refHtml).join('');
+  else cap = (p.ref ? refHtml(p.ref.split(';')[0]) : '') + esc(p.ref ? nomNet(p.nom, p.ref) : (nomNet(p.nom, '') || NAV.accio(p, T_)));
+  $('#man-cap').innerHTML = cap;
+  // Carrils, com Apple Maps: una fletxa per carril (si en serveix per a dues direccions, les dues, amb la bona en clar),
+  // els carrils bons en blanc, els altres apagats, i separadors entre carril i carril.
+  const c = p.carrils;
+  if (c && c.length > 1 && c.some((x) => !x.bo)) {
+    $('#carrils').innerHTML = c.map((l) => `<div class="carril${l.bo ? ' bo' : ''}">${carrilSvg(l)}</div>`).join('');
+    $('#carrils').hidden = false;
+  } else $('#carrils').hidden = true;
+  // Bombolla de la sortida sobre el mapa («Sortida 22»), al punt on comença el ramal
+  if (ex && p.loc) { elBombolla.textContent = T_('Sortida {n}', { n: ex }); bombolla.setLngLat(p.loc).addTo(map); } else bombolla.remove();
+  // Franja de baix, com Apple Maps: la maniobra que ve després (si és a menys d'1 km), amb la fletxa, el codi de la carretera
+  // i «en direcció a...»; si no té cartell, el nom del carrer.
+  if (p2 && p2.ini - p.ini < 1000) {
+    let t;
+    if (p2.tipus === 'arrive') t = esc(nav.lloc.nom);
+    else if (p2.dest.llocs.length) t = p2.dest.refs.slice(0, 1).map(refHtml).join('') + esc(T_('en direcció a {lloc}', { lloc: p2.dest.llocs.slice(0, 2).join(', ') }));
+    else if (p2.dest.refs.length || p2.ref) { const r2 = p2.dest.refs[0] || p2.ref.split(';')[0]; t = refHtml(r2) + esc(nomNet(p2.nom, r2)); }
+    else t = esc(p2.nom || NAV.accio(p2, T_));
+    $('#seg-icona').innerHTML = iconaPas(p2, '#FFFFFF'); $('#seg-text').innerHTML = t; $('#seguent').hidden = false;
+  } else $('#seguent').hidden = true;
+}
+
+async function recalcula(p, forca = false, motiu = () => T_('Recalculant la ruta.')) {
+  if (!nav || nav.recalculant || (!forca && Date.now() - nav.recalc < 10000)) return;
+  nav.recalculant = true; nav.recalc = Date.now();
+  if (motiu) diu(motiu);
+  try {
+    const ex = { llocs: nav.exclou.slice(-20), parada: nav.parada, mes: nav.mes || [] };
+    const rt = await calcula([p.lon, p.lat], [nav.lloc.lon, nav.lloc.lat], opc, p.rumb, 0, ex);
+    if (!nav) return;
+    nav.rt = rt; nav.pr = null; nav.dits = new Set(); nav.idx = -1; nav.fora = 0; nav.ultimFix = 0;
+    nav.radars = AJ.radars ? NAV.radarsRuta(rt, RADARS) : []; nav.radarsDits = new Set();
+    nav.avisos = NAV.avisosRuta(rt, [...AV.sct.l, ...AV.dgt.l]); rt.transit = NAV.transitRuta(rt, nav.avisos); nav.zones = NAV.zonesRuta(rt, ZBE); pintaAvisosMapa(nav.avisos);
+    if (sim) sim.al = 0;   // la ruta nova surt d'on som
+    nav.meteo = []; nav.meteoDits = new Set();
+    if (AJ.meteo) meteoRuta(rt).then((m) => { if (nav?.rt === rt) nav.meteo = m; }).catch(() => {});
+    pintaRuta(rt); limits(rt);
+  } catch { toast(T_('No s\'ha pogut recalcular la ruta.')); }
+  if (nav) nav.recalculant = false;
+}
+/** On som ara (GPS, simulació o el darrer punt conegut de la ruta). */
+function posActual() {
+  if (sim && nav) { const q = NAV.puntA(nav.rt, sim.al); return { lon: q.pt[0], lat: q.pt[1], rumb: q.rumb, vel: 15, acc: 5 }; }
+  if (jo) return jo;
+  const q = nav?.pr?.pt || nav?.rt.pts[0];
+  return { lon: q[0], lat: q[1], rumb: nav?.pr?.rumb, acc: 30 };
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && nav) { nav.ultimFix = 0; nav.tunel = false; } });
+/* -------------------- Túnels: sense GPS, el cotxe continua per la ruta a la darrera velocitat (com Apple i Google) -------------------- */
+setInterval(() => {
+  if (!nav || sim || !nav.ultimFix || document.hidden) return;
+  const dt = (Date.now() - nav.ultimFix) / 1000;
+  // Només quan el GPS calla del tot (un túnel de veritat) i anàvem de pressa: si encara arriben lectures,
+  // encara que siguin dolentes (garatge, ciutat), no s'inventa cap moviment
+  if (dt < 3 || dt > 180 || nav.velFix < 8 || Date.now() - (nav.lectura || 0) < 4000) return;
+  const al = nav.alFix + nav.velFix * dt;
+  if (al - nav.alFix > 3000 || al >= nav.rt.m - 30) return;
+  nav.tunel = true;
+  const q = NAV.puntA(nav.rt, al);
+  posicio({ lon: q.pt[0], lat: q.pt[1], vel: nav.velFix, rumb: q.rumb, acc: 10, t: Date.now(), sim: true }, 1000);
+}, 1000);
+
+/* -------------------- Zones de baixes emissions i avisos de trànsit mentre es condueix -------------------- */
+function zbeNav(al) {
+  const e = AJ.etiqueta;
+  if (ETIQ_POT[e]) return;
+  for (const z of nav.zones) {
+    const m = z.al - al;
+    if (m > 1500 || m < -100 || nav.zonesDits.has(z.zona.nom)) continue;
+    nav.zonesDits.add(z.zona.nom);
+    const t = () => (m > 100 ? T_('D\'aquí a {d} entres a: {z}.', { d: NAV.distVeu(m, T_, LOC()), z: z.zona.nom }) : T_('Entres a: {z}.', { z: z.zona.nom }));
+    toast(t(), 6000);
+    if (e === 'A' || !e) diu(t, 'radar');
+  }
+}
+function avisosNav(al, vel) {
+  const el = $('#obra-avis');
+  // (fins a 150 m després de passar-lo, per poder marcar-lo com a passat i preguntar si encara hi és)
+  const a = (nav.avisos || []).find((x) => x.fi > al - 150 && !nav.avisosDits.has(x.id + ':passat'));
+  if (Date.now() - (nav.votant || 0) < 9000) return;   // la pregunta «Encara hi és?» es queda uns segons
+  if (!a) { el.hidden = true; return; }
+  const m = a.al - al;
+  if (a.fi < al - 10) {
+    nav.avisosDits.add(a.id + ':passat');
+    if (a.gent && !nav.simula) {   // com Waze: «Encara hi és?» durant uns segons
+      el.hidden = false;
+      el.innerHTML = `<span class="r-icona">${AVIS_SVG('#FF9F0A')}</span><div style="flex:1"><b>${esc(titolAvis(a))}</b><small>${esc(T_('Encara hi és?'))}</small>`
+        + `<div class="vot"><button class="si">${esc(T_('Sí'))}</button><button class="no">${esc(T_('Ja no hi és'))}</button></div></div>`;
+      el.querySelector('.si').onclick = () => votaGent(a, true);
+      el.querySelector('.no').onclick = () => votaGent(a, false);
+      nav.votant = Date.now();
+      setTimeout(() => { if (nav && Date.now() - nav.votant >= 9000) el.hidden = true; }, 9000);
+    } else el.hidden = true;
+    return;
+  }
+  if (m > 3000) { el.hidden = true; return; }
+  el.hidden = false;
+  el.innerHTML = `<span class="r-icona">${AVIS_SVG(a.tall ? '#FF3B30' : '#FF9F0A')}</span><div><b>${esc(titolAvis(a))} · ${esc(m > 0 ? NAV.distText(m, LOC()) : T_('ara'))}</b><small>${esc([a.via, descAvis(a)].filter(Boolean).join(' · '))}</small></div>`;
+  if (m <= (vel >= 22 ? 2000 : 700) && !nav.avisosDits.has(a.id)) {
+    nav.avisosDits.add(a.id);
+    if (a.tall && m > 300 && !nav.exclou.some((x) => x.id === a.id)) {
+      for (const q of a.pts) nav.exclou.push({ id: a.id, lat: q[1], lon: q[0] });
+      recalcula(posActual(), true, () => T_('Carretera tallada més endavant: busco un altre camí.'))
+        .then(() => { if (nav?.rt.senseEvitar) { const t = () => T_('No he trobat cap altre camí: segueix els senyals de desviament.'); toast(t(), 6000); diu(t, 'radar'); } });
+      return;
+    }
+    diu(() => m > 80 ? T_('{que} d\'aquí a {d}.', { que: titolAvis(a), d: NAV.distVeu(m, T_, LOC()) }) : T_('Atenció: {que}.', { que: titolAvis(a) }), 'radar');
+  }
+}
+async function actualitzaAvisos() {
+  if (!nav || (!AJ.obres && !AJ.gent)) return;
+  const rt = nav.rt, jo0 = posActual() || { lon: rt.pts[0][0], lat: rt.pts[0][1] };
+  let l;
+  try {
+    const [of, gent] = await Promise.all([AJ.obres ? carregaAvisos(caixa(rt.pts.filter((_, i) => i % 50 === 0).concat([rt.pts[rt.pts.length - 1]]))) : [],
+      carregaGent(jo0.lon, jo0.lat)]);
+    l = [...of, ...gent];
+  } catch { return; }
+  if (!nav || nav.rt !== rt) return;
+  nav.avisos = NAV.avisosRuta(rt, l); rt.transit = NAV.transitRuta(rt, nav.avisos); pintaAvisosMapa(nav.avisos); pintaTransit(rt);
+  provaAlternativa(l);
+}
+/** Amb retencions per davant (més de 8 min), es mira si hi ha un camí prou més ràpid (5 min) i s'hi canvia, avisant. */
+async function provaAlternativa(l) {
+  if (!nav || nav.provantAlt || nav.parada || Date.now() - (nav.altMirat || 0) < 4 * 60000) return;
+  const rt = nav.rt, al = nav.pr ? nav.pr.al : 0;
+  if (NAV.retardDes(rt, al) < 480) return;
+  nav.provantAlt = true; nav.altMirat = Date.now();
+  try {
+    const p = posActual();
+    const rts = await calcula([p.lon, p.lat], [nav.lloc.lon, nav.lloc.lat], opc, p.rumb, 2, { llocs: nav.exclou.slice(-20) });
+    if (!nav || nav.rt !== rt) return;
+    const ara = NAV.arribada(rt, nav.pr ? nav.pr.al : al).s;
+    for (const x of rts) { x.avisos = NAV.avisosRuta(x, l); x.transit = NAV.transitRuta(x, x.avisos); }
+    const millor = rts.reduce((m, x) => (tempsRuta(x) < tempsRuta(m) ? x : m), rts[0]);
+    const guany = ara - tempsRuta(millor);
+    if (guany < 300) return;
+    // Com demana la gent: no es canvia sol. S'explica per on i quant es guanya, i decideix el conductor.
+    const canvia = () => {
+      if (!nav || nav.rt !== rt) return;
+      nav.rt = millor; nav.pr = null; nav.dits = new Set(); nav.idx = -1; nav.fora = 0; nav.ultimFix = 0;
+      nav.radars = AJ.radars ? NAV.radarsRuta(millor, RADARS) : []; nav.radarsDits = new Set();
+      nav.avisos = millor.avisos; nav.zones = NAV.zonesRuta(millor, ZBE); pintaAvisosMapa(nav.avisos);
+      if (sim) sim.al = 0;
+      pintaRuta(millor); limits(millor);
+      diu(() => T_('D\'acord, canvio de camí.'), 'radar');
+    };
+    const per = (millor.resum || '').split(',').slice(0, 2).join(', ');
+    const min = Math.round(guany / 60);
+    if (propActiva) return;
+    proposta({ titol: T_('Retencions: hi ha un camí {m} min més ràpid', { m: min }), nom: per ? T_('Per {via}', { via: per }) : T_('Camí alternatiu'),
+      det: T_('Arribaries a les {h}', { h: hora(NAV.arribada(millor, 0).hora) }), si: T_('Canvia'), ms: 25000, fer: canvia });
+    diu(() => (per ? T_('Hi ha retencions. Per {via} guanyes {m} minuts. Vols canviar de camí?', { via: per, m: min })
+      : T_('Hi ha retencions. Hi ha un camí {m} minuts més ràpid. Vols canviar?', { m: min })), 'radar');
+  } catch {} finally { if (nav) nav.provantAlt = false; }
+}
+setInterval(() => { if (nav && (AJ.obres || AJ.gent)) actualitzaAvisos(); }, 5 * 60000);   // cada 5 min: 12 peticions per hora de cotxe
+
+/** Com demana la gent: avisar abans que baixi el límit de velocitat («Atenció: a 300 metres, 50»). Només quan baixa. */
+function avisLimit(rt, al, vel, lim) {
+  if (!lim || !rt.limits || AJ.parla === 'res' || AJ.avisVel === 'no') return;
+  const fins = Math.max(250, vel * 12);
+  for (let d = 50; d <= fins; d += 25) {
+    const l2 = NAV.limitA(rt, al + d);
+    if (!l2 || l2 >= lim) continue;
+    if (lim - l2 < 20 && l2 > 50) return;   // canvis petits a les vies ràpides (120 → 110): no cal
+    const clau = 'lim:' + Math.round((al + d) / 100);
+    nav.limDits ||= new Set();
+    if (nav.limDits.has(clau)) return;
+    nav.limDits.add(clau); nav.limDits.add('lim:' + (Math.round((al + d) / 100) - 1)); nav.limDits.add('lim:' + (Math.round((al + d) / 100) + 1));
+    if (vel * 3.6 < l2 + 3) return;   // ja hi vas per sota: no cal dir res
+    diu(() => T_('Atenció: d\'aquí a {d}, límit de {v}.', { d: NAV.distVeu(Math.round(d / 50) * 50, T_, LOC()), v: l2 }), 'radar');
+    return;
+  }
+}
+function radars(al, vel) {
+  if (!AJ.radars || !nav.radars.length) { $('#radar-avis').hidden = true; return; }
+  const avis = vel >= 22 ? 1000 : 500;
+  // Tram de velocitat mitjana en curs
+  if (nav.tram) {
+    const fi = nav.radars.find((r) => r.g === nav.tram.g && r.fiTram);
+    const dt = (Date.now() - nav.tram.t0) / 1000, mitj = dt > 5 ? Math.round(((al - nav.tram.al0) / dt) * 3.6) : 0;
+    if (!fi || al > fi.al + 20) { nav.tram = null; diu(() => T_('Fi del tram de control.'), 'radar'); }
+    else {
+      $('#radar-avis').hidden = false;
+      $('#radar-avis').innerHTML = `<span class="r-icona">${RADAR_SVG}</span><div><b>${mitj ? esc(T_('Mitjana {v} km/h', { v: mitj })) : esc(T_('Tram de control'))}</b><small>${esc(T_('Límit {v} · queden {d}', { v: fi.v || '?', d: NAV.distText(fi.al - al, LOC()) }))}</small></div>`;
+      if (mitj && fi.v && mitj > fi.v && !nav.tram.dit) { nav.tram.dit = true; diu(() => T_('Vas massa ràpid per a la mitjana del tram.'), 'radar'); }
+      return;
+    }
+  }
+  const r = nav.radars.find((x) => x.al - al > -15 && !(x.t === 'tram' && x.fiTram) && !nav.radarsDits.has(x.id + ':passat'));
+  if (!r) { $('#radar-avis').hidden = true; return; }
+  const m = r.al - al;
+  if (m < -10) {   // l'acabem de passar
+    nav.radarsDits.add(r.id + ':passat');
+    if (r.t === 'tram') nav.tram = { g: r.g, al0: r.al, t0: Date.now() };
+    $('#radar-avis').hidden = true; return;
+  }
+  if (m > avis) { $('#radar-avis').hidden = true; return; }
+  const fr = r.c === 'FR';
+  const nom = fr ? T_('Zona de control') : r.t === 'tram' ? T_('Tram de control') : T_('Radar');
+  $('#radar-avis').hidden = false;
+  $('#radar-avis').innerHTML = `<span class="r-icona">${RADAR_SVG}</span><div><b>${esc(nom)} · ${esc(NAV.distText(Math.max(0, m), LOC()))}</b>${r.v ? `<small>${esc(T_('Límit {v}', { v: r.v }))}</small>` : ''}</div>`;
+  if (!nav.radarsDits.has(r.id)) {
+    nav.radarsDits.add(r.id);
+    diu(() => {
+      const d = NAV.distVeu(m, T_, LOC());
+      let t = fr ? T_('Zona de control de velocitat.') : r.t === 'tram' ? T_('Tram de control de velocitat a {d}.', { d }) : T_('Radar a {d}.', { d });
+      if (r.v) t += ' ' + T_('Límit {v}.', { v: r.v });
+      return t;
+    }, 'radar');
+  }
+}
+
+/* ---------------------------------------- Botons i ajustos ---------------------------------------- */
+$('#b-jo').addEventListener('click', () => {
+  segueixLliure = true;
+  if (jo) map.easeTo({ center: [jo.lon, jo.lat], zoom: Math.max(map.getZoom(), 14), duration: 600 });
+  else toast(T_('Encara no sé on ets. Mira que la ubicació estigui activada.'));
+});
+const NOM_PAIS = { ES: 'Espanya', FR: 'França', GB: 'Regne Unit', US: 'Estats Units', AU: 'Austràlia', IN: 'Índia', CA: 'Canadà', MX: 'Mèxic', BE: 'Bèlgica', CH: 'Suïssa', AD: 'Andorra' };
+/** Veus de l'idioma de la veu. Al navegador, les de speechSynthesis; a l'APK, les del motor de veu del mòbil (Google). */
+async function omplenaVeus() {
+  const s = $('#a-veu');
+  $('#a-llveu').value = AJ.llVeu || '';
+  const millor = `<option value="">${esc(T_('La millor disponible'))}</option>`;
+  if (NATIU) {
+    $('#l-veu').hidden = false;
+    try {
+      const r = await NP.veu.veus({ idioma: llVeu() });
+      const vs = (r.veus || []).sort((a, b) => (b.local - a.local) || (b.qualitat - a.qualitat));
+      const n = {};
+      s.innerHTML = millor + vs.map((v) => {
+        const k = (v.pais || '') + (v.local ? '' : '*'); n[k] = (n[k] || 0) + 1;
+        const nom = [T_('Veu {n}', { n: n[k] }), T_(NOM_PAIS[v.pais] || v.pais || ''), v.local ? '' : T_('amb internet')].filter(Boolean).join(' · ');
+        return `<option value="${esc(v.nom)}">${esc(nom)}</option>`;
+      }).join('');
+      s.value = vs.some((v) => v.nom === AJ.veuNativa) ? AJ.veuNativa : '';
+      $('#veu-falta').hidden = !r.preparat || !!r.disponible;
+    } catch { s.innerHTML = millor; }
+    return;
+  }
+  const vs = veus();
+  s.innerHTML = millor + vs.map((v) => `<option value="${esc(v.name)}">${esc(v.name)}</option>`).join('');
+  s.value = AJ.veu;
+  $('#veu-falta').hidden = vs.length > 0;
+}
+$('#a-llveu').addEventListener('change', (e) => { AJ.llVeu = e.target.value; AJ.veu = ''; AJ.veuNativa = ''; desaAj(); omplenaVeus(); pintaNeural(); });
+
+/* -------------------- Veus naturals sense connexió (Piper, dins el mòbil): es baixen quan es volen -------------------- */
+const CRED_NEURAL = { ca: 'Ona (UPC, Festcat · CC BY-SA)', es: 'davefx (CC0)', fr: 'SIWIS (CC BY)', en: 'Cori (domini públic)' };
+let neuralEstat = {}, neuralBaixant = null;
+if (NATIU) NP.neural.estat().then((r) => { neuralEstat = r || {}; }).catch(() => {});
+async function pintaNeural() {
+  if (!NATIU) return;
+  const ll = llVeu(), box = $('#neural');
+  box.hidden = false;
+  try { neuralEstat = await NP.neural.estat(); } catch { neuralEstat = {}; }
+  const x = neuralEstat[ll];
+  $('#neural-cred').textContent = x ? T_('Veu: {v}. Motor: sherpa-onnx i espeak-ng (GPL-3.0).', { v: CRED_NEURAL[ll] }) : '';
+  $('#b-neural-esb').hidden = !x?.instalada || !!neuralBaixant;
+  $('#l-neural').hidden = !x?.instalada;
+  $('#a-neural').checked = AJ.neural !== false;
+  $('#b-neural').hidden = !x || x.instalada;
+  if (!x) { $('#neural-text').textContent = T_('Encara no hi ha cap veu natural en aquest idioma: es fa servir la del mòbil.'); return; }
+  if (neuralBaixant === ll) return;
+  $('#neural-text').textContent = x.instalada ? T_('Instal·lada. Sona molt més natural que la del mòbil i funciona sense internet.')
+    : T_('Sona molt més natural que la del mòbil i funciona sense internet. Ocupa uns 21 MB.');
+  $('#b-neural').textContent = T_('Baixa-la (21 MB)');
+}
+$('#b-neural').addEventListener('click', async () => {
+  if (neuralBaixant) { NP.neural.atura().catch(() => {}); return; }
+  const ll = llVeu();
+  neuralBaixant = ll;
+  $('#b-neural').textContent = T_('Atura');
+  $('#neural-text').textContent = T_('Baixant…');
+  const h = await NP.neural.addListener('progres', (p) => {
+    if (p.idioma !== ll) return;
+    $('#neural-text').textContent = p.descomprimint ? T_('Preparant la veu…') : T_('Baixant… {p} %', { p: p.total > 0 ? Math.round(p.fet / p.total * 100) : 0 });
+  });
+  try {
+    await NP.neural.baixa({ idioma: ll });
+    AJ.neural = true; desaAj();
+    neuralBaixant = null; await pintaNeural();
+    toast(T_('Veu natural a punt.'));
+    $('#b-prova-veu').click();
+  } catch (e) {
+    neuralBaixant = null; await pintaNeural();
+    if (!/aturat/.test(String(e?.message || e))) toast(T_('No s\'ha pogut baixar la veu. Mira la connexió.'), 5000);
+  } finally { h?.remove?.(); }
+});
+$('#b-neural-esb').addEventListener('click', async () => { await NP.neural.esborra({ idioma: llVeu() }).catch(() => {}); pintaNeural(); });
+$('#a-neural').addEventListener('change', (e) => { AJ.neural = e.target.checked; desaAj(); });
+$('#b-instala-veu').addEventListener('click', () => {
+  if (NATIU) NP.veu.instalaVeu().catch(() => {});
+  else toast(T_('Instal·la la veu als ajustos de veu de l\'ordinador i torna a obrir l\'app.'), 6000);
+});
+if ('speechSynthesis' in window) speechSynthesis.addEventListener?.('voiceschanged', omplenaVeus);
+$('#b-ajustos').addEventListener('click', () => {
+  $('#a-parla').value = AJ.parla; $('#a-ritme').value = AJ.ritme; $('#a-volum').value = AJ.volum;
+  $('#a-peatges').checked = AJ.peatges; $('#a-radars').checked = AJ.radars; $('#a-aparca').checked = AJ.aparca; $('#a-mode').value = AJ.mode; $('#a-3d').checked = AJ.edificis3d !== false; $('#a-idioma').value = AJ.idioma;
+  $('#a-vehicle').value = AJ.vehicle; $('#a-etiqueta').value = AJ.etiqueta; $('#a-combustible').value = AJ.combustible;
+  $('#a-meteo').checked = AJ.meteo; $('#a-descans').checked = AJ.descans; $('#a-aparcadesti').checked = AJ.aparcaDesti; $('#a-habitual').checked = AJ.habitual; $('#a-obrecotxe').checked = AJ.obreCotxe;
+  $('#a-whatsapp').checked = AJ.whatsapp; $('#a-warespon').checked = AJ.waRespon; $('#a-waaudios').checked = AJ.waAudios;
+  $('#a-consum').value = AJ.consum; $('#a-consumkwh').value = AJ.consumKwh; $('#a-autonomia').value = AJ.autonomia;
+  $('#a-alcada').value = AJ.alcada; $('#a-pes').value = AJ.pes; $('#a-llarg').value = AJ.llarg; pintaConsum();
+  $('#a-principals').checked = AJ.principals !== false; $('#a-estalvi').value = AJ.estalvi || 'auto'; $('#a-asfalt').checked = AJ.asfalt; $('#a-ferris').checked = AJ.ferris; $('#a-obres').checked = AJ.obres; $('#a-gent').checked = AJ.gent !== false;
+  $('#a-paraula').checked = AJ.paraula; $('#a-avisvel').value = AJ.avisVel; $('#a-margevel').value = String(AJ.margeVel);
+  omplenaVeus(); pintaNeural(); pintaPaquets(); pintaPaqRutes(); pintaWA(); configCotxe(); $('#ajustos').hidden = false;
+});
+$('#b-tanca-ajustos').addEventListener('click', () => { $('#ajustos').hidden = true; });
+/* Sortir de l'app (només a l'APK): atura la ruta, el GPS i la veu, i tanca. */
+function surt() {
+  if (nav) acaba();
+  try { NP.veu.calla().catch(() => {}); } catch {}
+  NP.sistema.surt().catch(() => {});
+}
+if (NATIU) document.body.classList.add('natiu');
+$('#b-surt').addEventListener('click', surt);
+// Botó enrere del mòbil (MainActivity): 'fet' si l'ha tractat la web, 'fons' perquè l'app passi a segon pla.
+window.XM_enrere = () => {
+  const obert = (id) => !$(id).hidden;
+  if (obert('#ajustos')) { $('#ajustos').hidden = true; return 'fet'; }
+  if (obert('#desa-full')) { $('#desa-full').hidden = true; return 'fet'; }
+  if (obert('#aparcat-card')) { $('#apc-tanca').click(); return 'fet'; }
+  if (obert('#parades')) { $('#b-tanca-parades').click(); return 'fet'; }
+  if (obert('#menu-nav')) { $('#menu-nav').hidden = true; $('#b-menu').classList.remove('obert'); return 'fet'; }
+  if (nav) return 'fons';   // amb una ruta en marxa, continua guiant en segon pla
+  if (obert('#previsio')) { tancaPrev(); return 'fet'; }
+  if (obert('#cerca-res') || obert('#desats')) { $('#cerca-res').hidden = true; $('#desats').hidden = true; document.activeElement?.blur(); return 'fet'; }
+  if (confirm(T_('Vols sortir de Mapes?'))) surt();
+  return 'fet';
+};
+$('#b-surt-nav').addEventListener('click', () => { if (confirm(T_('Vols acabar la ruta i sortir de l\'app?'))) surt(); });
+const enllaca = (id, k, conv = (x) => x) => $(id).addEventListener('change', (e) => {
+  AJ[k] = conv(e.target.type === 'checkbox' ? e.target.checked : e.target.value); desaAj();
+});
+enllaca('#a-parla', 'parla'); $('#a-parla').addEventListener('change', pintaVeu);
+$('#a-3d').addEventListener('change', (e) => { AJ.edificis3d = e.target.checked; desaAj(); capaSatelit(); });
+$('#a-veu').addEventListener('change', (e) => { if (NATIU) AJ.veuNativa = e.target.value; else AJ.veu = e.target.value; desaAj(); }); enllaca('#a-sortida', 'sortida');
+// A l'APK la veu és la del mòbil (VeuRadar): es tria per on surt en lloc de quina veu i el volum
+if (NATIU) { $('#l-volum').hidden = true; $('#l-sortida').hidden = false; } enllaca('#a-ritme', 'ritme', Number); enllaca('#a-volum', 'volum', Number);
+$('#b-idiomes-veu').addEventListener('click', () => {
+  NP?.escolta?.idiomesSenseConnexio().then(() => toast(T_('Toca «Afegeix un idioma» i baixa el català (o l\'idioma que facis servir).'), 8000))
+    .catch(() => toast(T_('Obre l\'app de Google → Configuració → Veu → Reconeixement de veu sense connexió.'), 8000));
+});
+$('#a-paraula').addEventListener('change', (e) => { AJ.paraula = e.target.checked; desaAj(); if (nav) paraula(AJ.paraula); });
+enllaca('#a-peatges', 'peatges'); enllaca('#a-radars', 'radars');
+enllaca('#a-vehicle', 'vehicle'); enllaca('#a-etiqueta', 'etiqueta'); enllaca('#a-combustible', 'combustible');
+enllaca('#a-meteo', 'meteo'); enllaca('#a-descans', 'descans'); enllaca('#a-aparcadesti', 'aparcaDesti'); enllaca('#a-habitual', 'habitual');
+const pintaConsum = () => {
+  const e = AJ.combustible === 'electric'; $('#l-consum').hidden = e; $('#l-consumkwh').hidden = !e; $('#l-autonomia').hidden = !e;
+  const g = AJ.vehicle === 'furgoneta' || AJ.vehicle === 'camio'; $('#l-mides').hidden = !g;
+  if (g) { const c = AJ.vehicle === 'camio'; $('#a-alcada').placeholder = c ? '4' : '2,6'; $('#a-pes').placeholder = c ? '18' : '3,5'; $('#a-llarg').placeholder = c ? '12' : '6'; }
+};
+enllaca('#a-autonomia', 'autonomia', (x) => Math.min(1500, Math.max(50, +x || 400)));
+const numMida = (max) => (x) => { const v = +String(x).replace(',', '.'); return v > 0 ? Math.min(max, v) : ''; };
+enllaca('#a-alcada', 'alcada', numMida(6)); enllaca('#a-pes', 'pes', numMida(60)); enllaca('#a-llarg', 'llarg', numMida(25));
+$('#a-vehicle').addEventListener('change', pintaConsum);
+enllaca('#a-consum', 'consum', (x) => Math.min(30, Math.max(2, +x || 6.5))); enllaca('#a-consumkwh', 'consumKwh', (x) => Math.min(40, Math.max(8, +x || 17)));
+$('#a-combustible').addEventListener('change', pintaConsum);
+enllaca('#a-principals', 'principals'); $('#a-estalvi').addEventListener('change', (e) => { AJ.estalvi = e.target.value; desaAj(); capaSatelit(); });
+enllaca('#a-asfalt', 'asfalt'); enllaca('#a-ferris', 'ferris'); enllaca('#a-obres', 'obres'); enllaca('#a-gent', 'gent');
+enllaca('#a-avisvel', 'avisVel'); enllaca('#a-margevel', 'margeVel', Number);
+
+/* -------------------- Mapes sense connexió: els paquets .pmtiles de Xoriguer Radars (per regions o tota Espanya) -------------------- */
+const MAPES_URL = 'https://xoriguer.dev/xoriguer-radars/mapes.json';
+const instal = () => { try { return JSON.parse(localStorage.getItem('xm.paquets') || '[]'); } catch { return []; } };
+let pmLib = null, manifest = null, pkgOcupat = null;
+function carregaPmtiles() {
+  pmLib ||= new Promise((ok, ko) => { const sc = document.createElement('script'); sc.src = 'vendor/pmtiles.js'; sc.onload = () => ok(window.pmtiles); sc.onerror = ko; document.head.appendChild(sc); });
+  return pmLib;
+}
+const b64 = (x) => { const bin = atob(x), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; };
+async function posaPaquets() {
+  const l = instal();
+  if (!NATIU || !l.length) { paquets = []; return; }
+  const lib = await carregaPmtiles();
+  paquets = l.map((p) => ({ id: p.id, bounds: p.bounds, pm: new lib.PMTiles({ getKey: () => p.fitxer,
+    getBytes: async (offset, length) => ({ data: b64((await NP.mapes.llegeix({ fitxer: p.fitxer, offset, length })).data) }) }) }));
+}
+const mb = (b) => (b >= 1e9 ? (b / 1e9).toLocaleString(LOC(), { maximumFractionDigits: 1 }) + ' GB' : Math.round(b / 1e6) + ' MB');
+async function pintaPaquets() {
+  const box = $('#paquets');
+  if (!NATIU) { box.innerHTML = `<p class="suau petit">${esc(T_('Els mapes sense connexió es baixen a l\'app d\'Android.'))}</p>`; return; }
+  if (!manifest) {
+    box.innerHTML = `<p class="suau petit">${esc(T_('Buscant…'))}</p>`;
+    try { manifest = await json(MAPES_URL, {}, 15000); } catch { box.innerHTML = `<p class="suau petit">${esc(T_('No es pot cercar ara (sense connexió?).'))}</p>`; return; }
+  }
+  const inst = new Map(instal().map((p) => [p.id, p])), paisos = new Map();
+  for (const p of manifest.paquets || []) { if (!paisos.has(p.pais)) paisos.set(p.pais, []); paisos.get(p.pais).push(p); }
+  box.innerHTML = [...paisos].map(([pais, l]) => `<details${pais === 'Espanya' ? ' open' : ''}><summary>${esc(T_(pais))}</summary>`
+    + l.map((p) => {
+      const i = inst.get(p.id), f = p.id + '.pmtiles';
+      const b = pkgOcupat === f ? `<button data-atura="${esc(f)}">${esc(T_('Atura'))}</button>`
+        : i && !(p.data > i.data) ? `<button data-esborra="${esc(p.id)}">${esc(T_('Esborra'))}</button>`
+        : `<button class="pri" data-baixa="${esc(p.id)}"${pkgOcupat ? ' disabled' : ''}>${esc(i ? T_('Actualitza') : T_('Descarrega'))}</button>`;
+      return `<div class="paquet"><span><b>${esc(T_(p.nom))}</b><small>${mb(p.bytes)}${i ? ' · ' + esc(T_('al mòbil')) : ''}</small></span>${b}</div>`;
+    }).join('') + '</details>').join('');
+  const busca = (id) => manifest.paquets.find((p) => p.id === id);
+  box.querySelectorAll('[data-baixa]').forEach((b) => b.addEventListener('click', () => baixaPaquet(busca(b.dataset.baixa))));
+  box.querySelectorAll('[data-esborra]').forEach((b) => b.addEventListener('click', () => esborraPaquet(busca(b.dataset.esborra))));
+  box.querySelectorAll('[data-atura]').forEach((b) => b.addEventListener('click', () => NP.mapes.atura({ fitxer: b.dataset.atura }).catch(() => {})));
+}
+async function baixaPaquet(p) {
+  if (!p || pkgOcupat) return;
+  try { const { lliure } = await NP.mapes.espai(); if (lliure < p.bytes * 1.2) { alert(T_('No hi ha prou espai al mòbil (cal {cal}).', { cal: mb(p.bytes) })); return; } } catch {}
+  if (!confirm(T_('Baixar el mapa de {nom} ({mida})? Fes-ho amb WiFi: pot trigar una estona.', { nom: T_(p.nom), mida: mb(p.bytes) }))) return;
+  pkgOcupat = p.id + '.pmtiles'; pintaPaquets();
+  try {
+    await NP.mapes.descarrega({ url: p.url, fitxer: pkgOcupat, versio: p.data });
+    localStorage.setItem('xm.paquets', JSON.stringify([...instal().filter((x) => x.id !== p.id), { id: p.id, fitxer: pkgOcupat, bounds: p.bounds, data: p.data }]));
+    $('#paquets-info').textContent = T_('{nom}: descarregat.', { nom: T_(p.nom) });
+    posaPaquets();
+  } catch (e) { $('#paquets-info').textContent = /aturat/.test(String(e?.message || e)) ? T_('Descàrrega aturada.') : T_('No s\'ha pogut descarregar (sense connexió?).'); }
+  pkgOcupat = null; pintaPaquets();
+}
+async function esborraPaquet(p) {
+  if (!p || !confirm(T_('Vols esborrar el mapa de {nom}?', { nom: T_(p.nom) }))) return;
+  try { await NP.mapes.esborra({ fitxer: p.id + '.pmtiles' }); } catch {}
+  localStorage.setItem('xm.paquets', JSON.stringify(instal().filter((x) => x.id !== p.id)));
+  posaPaquets(); pintaPaquets();
+}
+if (NATIU) NP.mapes.addListener('progres', (e) => {
+  $(rutesOcupat ? '#rutes-info' : '#paquets-info').textContent = (rutesOcupat && rutesPart ? rutesPart + ' ' : '') + (e.total > 0 ? T_('Descarregant: {mida} de {total} ({p}%)', { mida: mb(e.bytes), total: mb(e.total), p: Math.round((e.bytes / e.total) * 100) })
+    : T_('Descarregant: {mida}', { mida: mb(e.bytes) }));
+});
+posaPaquets().catch((e) => console.warn('Paquets:', e));
+let manifestRutes = null, rutesOcupat = null;
+async function pintaPaqRutes() {
+  const box = $('#rutes-paq');
+  if (!NATIU) { box.innerHTML = `<p class="suau petit">${esc(T_('Les rutes sense connexió van a l\'app d\'Android.'))}</p>`; return; }
+  if (!manifestRutes) {
+    box.innerHTML = `<p class="suau petit">${esc(T_('Buscant…'))}</p>`;
+    try { manifestRutes = JSON.parse(await text(RUTES_URL, 15000)); } catch { box.innerHTML = `<p class="suau petit">${esc(T_('No es pot cercar ara (sense connexió?).'))}</p>`; return; }
+  }
+  const inst = new Map(instalRutes().map((p) => [p.id, p]));
+  box.innerHTML = (manifestRutes.paquets || []).map((p) => {
+    const i = inst.get(p.id), mida = p.rutes.bytes + (p.cerca?.bytes || 0);
+    const b = rutesOcupat === p.id ? `<button data-atura="${esc(p.id)}">${esc(T_('Atura'))}</button>`
+      : i && !(p.data > i.data) ? `<button data-esborra="${esc(p.id)}">${esc(T_('Esborra'))}</button>`
+      : `<button class="pri" data-baixa="${esc(p.id)}"${rutesOcupat ? ' disabled' : ''}>${esc(i ? T_('Actualitza') : T_('Descarrega'))}</button>`;
+    return `<div class="paquet"><span><b>${esc(T_(p.nom))}</b><small>${mb(mida)}${i ? ' · ' + esc(T_('al mòbil')) : ''}</small></span>${b}</div>`;
+  }).join('') || `<p class="suau petit">${esc(T_('Encara no n\'hi ha cap.'))}</p>`;
+  const busca = (id) => manifestRutes.paquets.find((p) => p.id === id);
+  box.querySelectorAll('[data-baixa]').forEach((b) => b.addEventListener('click', () => baixaRutes(busca(b.dataset.baixa))));
+  box.querySelectorAll('[data-esborra]').forEach((b) => b.addEventListener('click', () => esborraRutes(busca(b.dataset.esborra))));
+  box.querySelectorAll('[data-atura]').forEach((b) => b.addEventListener('click', () => {
+    const p = busca(b.dataset.atura); for (const f of [p.id + '.tar', p.id + '.cerca.tsv']) NP.mapes.atura({ fitxer: f }).catch(() => {});
+  }));
+}
+let rutesPart = '';
+// «de Espanya» → «d'Espanya» (en català, davant de vocal o hac)
+const elideix = (t) => (I18N.llengua === 'ca' ? t.replace(/ de (?=[AEIOUÀÈÉÍÒÓÚaeiouàèéíòóúHh])/g, " d'") : t);
+async function baixaRutes(p) {
+  if (!p || rutesOcupat) return;
+  const mida = p.rutes.bytes + (p.cerca?.bytes || 0);
+  // En unir els trossos, un tros i el fitxer sencer conviuen un moment
+  const cal = mida + Math.max(0, ...(p.rutes.parts || []).map((t) => t.bytes));
+  try { const { lliure } = await NP.mapes.espai(); if (lliure < cal * 1.1) { alert(T_('No hi ha prou espai al mòbil (cal {cal}).', { cal: mb(cal) })); return; } } catch {}
+  if (!confirm(elideix(T_('Baixar les rutes i la cerca de {nom} ({mida})? Fes-ho amb WiFi: pot trigar una estona.', { nom: T_(p.nom), mida: mb(mida) })))) return;
+  rutesOcupat = p.id; pintaPaqRutes();
+  const info = (t) => { $('#rutes-info').textContent = t; };
+  try {
+    await NP.rutes.tanca().catch(() => {});
+    if (p.rutes.parts) {
+      // Paquets de més de 2 GB: trossos (GitHub no admet fitxers més grans) que s'uneixen al mòbil.
+      // Un tros que ja hi és sencer (d'un intent anterior) no es torna a baixar.
+      const ja = await NP.mapes.llista().then((r) => r.fitxers || []).catch(() => []);
+      const noms = p.rutes.parts.map((_, i) => `${p.id}.tar.${i}`);
+      for (let i = 0; i < p.rutes.parts.length; i++) {
+        const t = p.rutes.parts[i];
+        if (ja.some((f) => f.fitxer === noms[i] && f.bytes === t.bytes)) continue;
+        rutesPart = T_('Part {n} de {total} ·', { n: i + 1, total: p.rutes.parts.length });
+        info(rutesPart);
+        await NP.mapes.descarrega({ url: t.url, fitxer: noms[i], versio: p.data });
+      }
+      rutesPart = ''; info(T_('Preparant les rutes…'));
+      await NP.mapes.uneix({ fitxers: noms, desti: p.id + '.tar' });
+    } else await NP.mapes.descarrega({ url: p.rutes.url, fitxer: p.id + '.tar', versio: p.data });
+    if (p.cerca) await NP.mapes.descarrega({ url: p.cerca.url, fitxer: p.id + '.cerca.tsv', versio: p.data });
+    localStorage.setItem('xm.rutes', JSON.stringify([...instalRutes().filter((x) => x.id !== p.id),
+      { id: p.id, bounds: p.bounds, data: p.data, tar: p.id + '.tar', cerca: p.cerca ? p.id + '.cerca.tsv' : null }]));
+    info(T_('{nom}: descarregat.', { nom: T_(p.nom) }));
+  } catch (e) { info(/aturat/.test(String(e?.message || e)) ? T_('Descàrrega aturada.') : T_('No s\'ha pogut descarregar (sense connexió?).')); }
+  rutesOcupat = null; pintaPaqRutes();
+}
+async function esborraRutes(p) {
+  if (!p || !confirm(elideix(T_('Vols esborrar les rutes sense connexió de {nom}?', { nom: T_(p.nom) })))) return;
+  await NP.rutes.tanca().catch(() => {});
+  for (const f of [p.id + '.tar', p.id + '.cerca.tsv']) { try { await NP.mapes.esborra({ fitxer: f }); } catch {} }
+  localStorage.setItem('xm.rutes', JSON.stringify(instalRutes().filter((x) => x.id !== p.id)));
+  pintaPaqRutes();
+}
+$('#a-peatges').addEventListener('change', () => { opc.peatges = AJ.peatges; });
+$('#a-mode').addEventListener('change', (e) => { AJ.mode = e.target.value; desaAj(); const m = modeAra(map.getCenter()); if (m !== modeMapa) { modeMapa = m; map.setStyle(estilX(m, I18N.llengua)); } });
+$('#a-idioma').addEventListener('change', (e) => { AJ.idioma = e.target.value; desaAj(); localStorage.setItem('idioma', e.target.value); location.reload(); });
+$('#b-prova-veu').addEventListener('click', () => {
+  const s = silenci, pa = AJ.parla; silenci = false; if (pa === 'res') AJ.parla = 'tot';
+  const p = { tipus: 'off ramp', mod: 'slight right', exit: '22', nom: '', ref: '', dest: { refs: [], llocs: ['Pla de Palau'] },
+    carrils: [{ bo: false }, { bo: true }, { bo: true }] };
+  diu(() => NAV.frase(p, 800, 'lluny', T_, LOC()), 'radar');
+  silenci = s; AJ.parla = pa;
+  if (pa === 'res') toast(T_('A «Què diu» hi tens «Res»: durant la ruta no parlarà.'), 5000);
+});
+$('#versio').textContent = T_('Versió {v}', { v: VERSIO });
+// Proves: 7 tocs a la versió per fer servir un altre manifest de rutes sense connexió (p. ex. l'ordinador per «adb reverse»)
+let tocsVersio = 0;
+$('#versio').addEventListener('click', () => {
+  if (++tocsVersio < 7) return;
+  tocsVersio = 0;
+  const u = prompt('Manifest de rutes (buit = el normal):', localStorage.getItem('xm.rutesProves') || '');
+  if (u === null) return;
+  if (u.trim()) localStorage.setItem('xm.rutesProves', u.trim()); else localStorage.removeItem('xm.rutesProves');
+  location.reload();
+});
+
+/* -------------------- Cerca per veu (micròfon de la cerca): «casa», «feina», «gasolinera» o qualsevol lloc -------------------- */
+async function escolta() {
+  if (NATIU) { const r = await NP.sistema.escolta({ idioma: LOC() }); return r?.text || ''; }
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) throw new Error('sense');
+  return await new Promise((ok, ko) => {
+    const r = new SR(); r.lang = LOC(); r.interimResults = false; r.maxAlternatives = 1;
+    r.onresult = (e) => ok(e.results[0][0].transcript); r.onerror = (e) => ko(e.error); r.onend = () => ok('');
+    r.start();
+  });
+}
+const sensAccents = (t) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?¿¡]/g, '').trim();
+/** Va a un lloc sense passar per la previsió (veu, Android Auto): calcula la ruta i comença a navegar. */
+async function vesDirecte(l) {
+  if (nav) acaba();
+  await previsio({ ...l });
+  for (let i = 0; i < 60 && !(prev?.rt); i++) await new Promise((r) => setTimeout(r, 250));
+  if (prev?.rt) { comenca(false); return true; }
+  toast(T_('No he trobat cap ruta fins a {n}.', { n: l.nom || '' }), 5000);
+  return false;
+}
+const respon = (f) => { toast(f(), 5000); diu(f, 'radar'); };
+/** Ordres de veu (micròfon o «Ei Xavi»). Fora de la ruta, qualsevol text és una cerca; durant la ruta, les ordres. */
+async function ordreVeu(t) {
+  if (WA.dialeg) return dialegMissatge(t || '');
+  if (propActiva) {
+    const r = sensAccents(t);
+    if (/^(si|vale|ok|d'acord|endavant|anem|para|para-hi|yes|oui|bai|dacord)\b/.test(r)) { $('#prop-si').click(); return; }
+    if (/^(no|non|ez|deixa|deja)\b/.test(r)) { tancaProposta(); respon(() => T_('D\'acord.')); return; }
+  }
+  const o = NAV.interpretaOrdre(t, llVeu());
+  const desat = (l, nom) => {
+    if (!l) { respon(() => T_('Encara no has desat {n}.', { n: T_(nom) })); return; }
+    if (nav) { respon(() => T_('Canvio la destinació: {n}.', { n: l.nom })); vesDirecte(l); } else previsio({ ...l });
+  };
+  // Sense internet no es poden buscar llocs ni calcular rutes noves: millor dir-ho clar que «no he trobat…»
+  if (!navigator.onLine && nav && ['desti', 'casa', 'feina', 'parada'].includes(o.accio) && (o.accio === 'parada' || !paquetRutes([[posActual().lon, posActual().lat]]))) {
+    respon(() => T_('Ara no hi ha connexió: per canviar la ruta o afegir una parada em cal internet. La ruta actual continua.'));
+    return;
+  }
+  if (o.accio === 'aparcat') { if (nav) respon(() => APARCAT ? T_('Has aparcat {t}.', { t: textAparcat() }) : T_('No sé on has aparcat.')); else mostraAparcat(true); return; }
+  if (o.accio === 'casa') return desat(LLOCS.casa, 'Casa');
+  if (o.accio === 'feina') return desat(LLOCS.feina, 'Feina');
+  if (!nav) {
+    const pref = LLOCS.pref.find((l) => sensAccents(l.nom || '') === sensAccents(o.q || t));
+    if (pref) { previsio({ ...pref }); return; }
+    $('#cerca').value = o.accio === 'desti' ? o.q : t; mostraDesats(); amagaDesats(); cerca(true);
+    return;
+  }
+  switch (o.accio) {
+    case 'respon': return respondreA(o.q);
+    case 'missatges': {
+      if (!WA.darrer) { respon(() => T_('No hi ha cap missatge de WhatsApp.')); return; }
+      WA.ocupat = true; try { await llegeixMissatge(WA.darrer, true); } finally { if (!WA.dialeg) WA.ocupat = false; }
+      return;
+    }
+    case 'audio': {
+      const m = WA.recents.find((x) => x.audio);
+      if (!m) { respon(() => T_('No hi ha cap àudio de WhatsApp.')); return; }
+      WA.ocupat = true; try { await llegeixMissatge(m, true); } finally { if (!WA.dialeg) WA.ocupat = false; }
+      return;
+    }
+    case 'silenci':
+      respon(() => T_('D\'acord, callo.'));
+      setTimeout(() => { if (!silenci) canviaVeu(); }, 1800);
+      return;
+    case 'parla':
+      if (silenci) canviaVeu();
+      respon(() => T_('Torno a parlar.'));
+      return;
+    case 'acaba':
+      respon(() => T_('Ruta acabada.'));
+      acaba();
+      return;
+    case 'general': $('#b-general').click(); return;
+    case 'treuParada':
+      if (nav.parada) $('#b-treu-parada').click(); else respon(() => T_('No hi ha cap parada.'));
+      return;
+    case 'temps': {
+      const pr = nav.pr || { al: sim ? sim.al : 0 }, a = NAV.arribada(nav.rt, pr.al);
+      respon(() => T_('Arribaràs a les {h}, d\'aquí a {m} minuts. Queden {d}.', { h: hora(a.hora), m: Math.max(1, Math.round(a.s / 60)), d: NAV.distVeu(a.m, T_, LOC()) }));
+      return;
+    }
+    case 'parada': {
+      const NOMS = { gas: 'gasolinera', carrega: 'carregador', descans: 'àrea de descans', menjar: 'cafè o restaurant' };
+      obreParades();
+      const l = await cercaParades(o.cat);
+      if (!nav) return;
+      if (!l || !l.length) { respon(() => T_('No he trobat cap {c} a prop de la ruta.', { c: T_(NOMS[o.cat]) })); return; }
+      const al = nav.pr?.al || (sim ? sim.al : 0);
+      // la més barata dels 30 km següents (o la primera), si no, la més propera
+      const x = o.barata && o.cat === 'gas' ? l.filter((y) => y.al - al < 30000).sort((a2, b2) => a2.preu - b2.preu)[0] || l[0] : l[0];
+      const nom = x.nom || T_(NOMS[o.cat]);
+      respon(() => (x.preu
+        ? T_('Afegeixo {n}, a {d}: {p} euros el litre.', { n: nom, d: NAV.distVeu(x.al - al, T_, LOC()), p: x.preu.toLocaleString(LOC(), { minimumFractionDigits: 3 }) })
+        : T_('Afegeixo {n}, a {d}.', { n: nom, d: NAV.distVeu(x.al - al, T_, LOC()) })));
+      afegeixParada({ nom, lon: x.lon, lat: x.lat });
+      return;
+    }
+    case 'desti': {
+      if (!o.verb) { respon(() => T_('No t\'he entès. Pots dir, per exemple, «porta\'m a Tarragona».')); return; }
+      const pref = LLOCS.pref.find((l) => sensAccents(l.nom || '') === sensAccents(o.q));
+      if (pref) { respon(() => T_('Canvio la destinació: {n}.', { n: pref.nom })); vesDirecte(pref); return; }
+      const c = jo ? { lat: jo.lat, lng: jo.lon } : map.getCenter(), q = netejaNum(o.q);
+      let l = [];
+      if (!navigator.onLine) { try { l = await cercaLocal(q, c); } catch {} }
+      else { try { l = await cercaPhoton(q, c); } catch { try { l = await cercaNominatim(q, c); } catch { try { l = await cercaLocal(q, c); } catch {} } } l = await ambPortals(q, c, l); }
+      if (!l.length) { respon(() => T_('No he trobat {q}.', { q: o.q })); return; }
+      respon(() => T_('Canvio la destinació: {n}.', { n: [l[0].nom, l[0].lloc.split(',')[0]].filter(Boolean).join(', ') }));
+      if (!(await vesDirecte(l[0]))) respon(() => T_('No s\'ha pogut calcular la ruta.'));
+      return;
+    }
+    default: respon(() => T_('No t\'he entès.'));
+  }
+}
+/* «Ei Xavi» (APK): Vosk escolta la paraula mentre es navega; l'ordre la reconeix el mòbil i la fa ordreVeu. */
+let paraulaOn = false;
+function paraula(on) {
+  if (!NATIU || !NP.escolta) return;
+  on = on && AJ.paraula && !!nav;
+  if (on === paraulaOn) return;
+  paraulaOn = on;
+  if (on) NP.escolta.comenca({ idioma: llVeu(), titol: T_('Escoltant «Ei Xavi»'), pantallaApagada: true }).catch((e) => {
+    paraulaOn = false;
+    toast(String(e?.message || e).includes('permis') ? T_('Cal el permís del micròfon per escoltar «Ei Xavi».') : T_('No es pot escoltar «Ei Xavi» en aquest mòbil.'), 6000);
+  });
+  else NP.escolta.atura().catch(() => {});
+}
+if (NATIU && NP.escolta) {
+  NP.escolta.addListener('paraula', () => { try { NP.veu.calla().catch(() => {}); } catch {} $('#escolto').hidden = false; });
+  NP.escolta.addListener('ordre', (r) => {
+    $('#escolto').hidden = true;
+    if (WA.dialeg) { dialegMissatge(r?.text || ''); return; }
+    if (r?.text) ordreVeu(r.text);
+    else if (nav) toast(T_('No t\'he sentit.'), 3000);
+  });
+}
+$('#b-mic').addEventListener('click', async () => {
+  const b = $('#b-mic'); if (b.classList.contains('escolta')) return;
+  b.classList.add('escolta');
+  try { const t = await escolta(); if (t) await ordreVeu(t); else toast(T_('No t\'he entès.')); }
+  catch (e) { toast(String(e?.message || e) === 'sense' ? T_('Aquest navegador no entén la veu.') : T_('No t\'he entès.')); }
+  finally { b.classList.remove('escolta'); }
+});
+
+/* -------------------- WhatsApp a la ruta: llegeix els missatges, fa sonar els àudios i respon dictant --------------------
+   Les notificacions les llegeix MissatgesServei (cal «Accés a les notificacions»). Mai s'envia res sense un «sí» després
+   d'haver llegit la resposta en veu alta. Només mentre es navega. */
+const WA = { cua: [], ocupat: false, darrer: null, dialeg: null, recents: [] };
+const esperesVeu = new Map();   // id de l'avís → funció a cridar quan acaba de parlar
+if (NATIU) NP.veu.addListener('acabat', (e) => { const f = esperesVeu.get(e?.id); if (f) { esperesVeu.delete(e.id); f(); } });
+/** Diu un text i espera que acabi (per escoltar la resposta just després). */
+function parlaIEspera(f) {
+  return new Promise((res) => {
+    const text = typeof f === 'function' ? enVeu(f) : f;
+    if (!text || silenci || AJ.parla === 'res') { res(); return; }
+    let fet = false; const fi = () => { if (!fet) { fet = true; res(); } };
+    setTimeout(fi, 4000 + text.length * 110);
+    if (NATIU) {
+      NP.veu.avisa({ text, sortida: AJ.sortida || 'auto', idioma: llVeu(), veu: AJ.veuNativa || '', neural: AJ.neural !== false ? llVeu() : '', ritme: +AJ.ritme || 1, xiulets: 0, vibra: false, volumMax: true })
+        .then((r) => { if (r?.id) esperesVeu.set(r.id, fi); }).catch(fi);
+      return;
+    }
+    if (!('speechSynthesis' in window)) { fi(); return; }
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = { ca: 'ca-ES', es: 'es-ES', fr: 'fr-FR', en: 'en-GB', eu: 'eu-ES', gl: 'gl-ES' }[llVeu()]; u.rate = +AJ.ritme || 1;
+    u.onend = fi; u.onerror = fi;
+    speechSynthesis.cancel(); speechSynthesis.speak(u);
+  });
+}
+/** Sense emojis (el sintetitzador els diria pel nom). */
+const netMissatge = (t) => String(t || '').replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, ' ').replace(/\s+/g, ' ').trim();
+function missatges(on) {
+  if (!on) { WA.cua = []; WA.dialeg = null; WA.ocupat = false; }
+  if (!NATIU || !NP.missatges) return;
+  NP.missatges.activa({ actiu: !!(on && AJ.whatsapp) }).catch(() => {});
+  if (!on) NP.missatges.paraAudio().catch(() => {});
+}
+function missatgeNou(m) {
+  if (!nav || !AJ.whatsapp || !m) return;
+  WA.recents = [m, ...WA.recents.filter((x) => !(x.id === m.id && x.t === m.t))].slice(0, 20);
+  WA.darrer = m;
+  WA.cua.push(m);
+  processaMissatges();
+}
+if (NATIU && NP.missatges) NP.missatges.addListener('missatge', missatgeNou);
+async function processaMissatges() {
+  if (WA.ocupat || WA.dialeg || !WA.cua.length || !nav) return;
+  const m = WA.cua.shift();
+  WA.ocupat = true;
+  try { await llegeixMissatge(m, true); }
+  finally { if (!WA.dialeg) { WA.ocupat = false; setTimeout(processaMissatges, 600); } }
+}
+async function llegeixMissatge(m, pregunta) {
+  const qui = m.qui || m.xat || 'WhatsApp', enGrup = m.grup && m.xat && m.xat !== qui;
+  toast(`💬 ${enGrup ? qui + ' · ' + m.xat : qui}: ${m.audio ? T_('Àudio') : netMissatge(m.text)}`, 7000);
+  if (silenci || AJ.parla === 'res') return;
+  if (m.audio) {
+    await parlaIEspera(() => enGrup ? T_('{q} ha enviat un àudio al grup {g}.', { q: qui, g: m.xat }) : T_('{q} t\'ha enviat un àudio.', { q: qui }));
+    if (AJ.waAudios && NATIU) {
+      try { await NP.missatges.audio({ t: m.t, durada: m.durada || 0 }); }
+      catch (e) {
+        const er = String(e?.message || e);
+        if (er.includes('sense-carpeta')) await parlaIEspera(() => T_('Per escoltar els àudios, tria la carpeta dels àudios de WhatsApp als Ajustos.'));
+        else if (er.includes('no-trobat')) await parlaIEspera(() => T_('No he trobat l\'àudio: potser encara no s\'ha baixat.'));
+      }
+    }
+  } else {
+    const text = netMissatge(m.text);
+    if (!text) return;
+    await parlaIEspera(() => enGrup ? T_('{q} al grup {g}: {t}', { q: qui, g: m.xat, t: text }) : T_('Missatge de {q}: {t}', { q: qui, t: text }));
+  }
+  if (pregunta && m.potRespondre && AJ.waRespon && nav) {
+    WA.dialeg = { fase: 'vols', m };
+    await parlaIEspera(() => T_('Vols respondre?'));
+    escoltaDialeg();
+  }
+}
+function escoltaDialeg() {
+  if (!WA.dialeg) return;
+  if (NATIU && NP.escolta) { NP.escolta.escoltaOrdre({ idioma: llVeu() }).catch(() => acabaDialeg()); return; }
+  escolta().then((t) => dialegMissatge(t || '')).catch(() => dialegMissatge(''));
+}
+function acabaDialeg() {
+  WA.dialeg = null; WA.ocupat = false;
+  setTimeout(processaMissatges, 600);
+}
+const SI_VEU = /^(si|sip|vale|ok|okay|d acord|dacord|endavant|clar|yes|yeah|yep|sure|oui|ouais|bai|ados|claro|venga|envia|envia l|enviar|send|send it|envoie|envoie le|bidali)\b/;
+const NO_VEU = /^(no|non|nop|nope|ez|deixa|deja|deixa ho|deja lo|cancel|cancela|cancel la|res|nada|nothing|rien|ezer|ningun|non grazas)\b/;
+async function dialegMissatge(text) {
+  const d = WA.dialeg;
+  if (!d) return;
+  const r = sensAccents(text).replace(/['’]/g, ' ').replace(/\s+/g, ' ');
+  const qui = d.m.qui || d.m.xat;
+  if (d.fase === 'vols') {
+    if (!r || NO_VEU.test(r)) return acabaDialeg();
+    if (SI_VEU.test(r) && r.split(' ').length <= 3) {
+      d.fase = 'dicta';
+      await parlaIEspera(() => T_('Digues el missatge per a {q}.', { q: qui }));
+      escoltaDialeg(); return;
+    }
+    d.fase = 'dicta';   // ja ha dit directament la resposta
+  }
+  if (d.fase === 'dicta') {
+    if (!r) { await parlaIEspera(() => T_('No t\'he sentit. No responc.')); return acabaDialeg(); }
+    d.text = text.trim().replace(/^./, (c) => c.toUpperCase());
+    d.fase = 'confirma';
+    toast(`💬 ${qui}: ${d.text}`, 9000);
+    await parlaIEspera(() => T_('Envio a {q}: {t}. L\'envio?', { q: qui, t: d.text }));
+    escoltaDialeg(); return;
+  }
+  if (d.fase === 'confirma') {
+    if (r && SI_VEU.test(r) && !NO_VEU.test(r)) {
+      try { await NP.missatges.respon({ id: d.m.id, text: d.text }); toast(T_('Enviat a {q}', { q: qui }), 4000); await parlaIEspera(() => T_('Enviat.')); }
+      catch { await parlaIEspera(() => T_('No l\'he pogut enviar.')); }
+    } else await parlaIEspera(() => T_('D\'acord, no l\'envio.'));
+    return acabaDialeg();
+  }
+}
+/** «Respon a la Marta»: el darrer missatge d'aquella persona (o, si no es diu qui, el darrer de tots). */
+async function respondreA(q) {
+  if (!WA.recents.length) { respon(() => T_('No hi ha cap missatge de WhatsApp per respondre.')); return; }
+  let n = sensAccents(q || '').replace(/['’]/g, ' ');
+  for (let i = 0; i < 3; i++) n = n.replace(/^(a|al|a la|a l|la|el|en|na|to|au|a o|o|ao|en|als|als de)\s+/, '');
+  const nom = (m) => sensAccents(m.qui || m.xat || '');
+  const m = (n && WA.recents.find((x) => { const a = nom(x); return a && (a.startsWith(n.split(' ')[0]) || n.startsWith(a.split(' ')[0])); })) || WA.darrer;
+  if (!m.potRespondre) { respon(() => T_('Aquest xat no deixa respondre des d\'aquí.')); return; }
+  WA.ocupat = true;
+  WA.dialeg = { fase: 'dicta', m };
+  await parlaIEspera(() => T_('Digues el missatge per a {q}.', { q: m.qui || m.xat }));
+  escoltaDialeg();
+}
+/* Ajustos de WhatsApp: accés a les notificacions i la carpeta dels àudios */
+function pintaWA() {
+  if (!NATIU || !NP.missatges) return;
+  NP.missatges.estat().then((e) => {
+    $('#wa-sec').hidden = !e?.disponible;
+    $('#b-wa-acces').hidden = !AJ.whatsapp || !!e?.acces;
+    $('#b-wa-carpeta').hidden = !AJ.whatsapp || !AJ.waAudios || !!e?.carpeta;
+    $('#wa-estat').textContent = !AJ.whatsapp ? '' : !e?.acces ? T_('Falta l\'accés a les notificacions.')
+      : AJ.waAudios && !e?.carpeta ? T_('Falta triar la carpeta dels àudios.') : T_('Tot a punt.');
+  }).catch(() => {});
+}
+enllaca('#a-whatsapp', 'whatsapp', Boolean); enllaca('#a-warespon', 'waRespon', Boolean); enllaca('#a-waaudios', 'waAudios', Boolean);
+$('#a-whatsapp').addEventListener('change', () => {
+  pintaWA(); if (nav) missatges(true);
+  if (AJ.whatsapp && NATIU) NP.missatges.estat().then((e) => { if (!e?.acces) NP.missatges.obreAcces(); }).catch(() => {});
+});
+$('#a-waaudios').addEventListener('change', pintaWA);
+$('#b-wa-acces').addEventListener('click', () => NP.missatges.obreAcces().catch(() => {}));
+$('#b-wa-carpeta').addEventListener('click', async () => {
+  try { const r = await NP.missatges.triaCarpeta(); if (r && !r.ok) toast(T_('Aquesta no sembla la carpeta «WhatsApp Voice Notes». Torna-ho a provar.'), 7000); }
+  catch {}
+  pintaWA();
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#ajustos').hidden) pintaWA(); });
+
+/* -------------------- Hora de sortida: «vull ser-hi a les 10» → a quina hora surto, i un avís -------------------- */
+function pintaHora() {
+  if (!prev?.rt) return;
+  const v = $('#hora-arr').value, txt = $('#hora-txt');
+  if (!v) { txt.textContent = ''; $('#b-recorda').hidden = true; return; }
+  const [h, m] = v.split(':').map(Number);
+  if (horaMode === 'surt') {
+    // «Surt a les…»: a quina hora arribaràs si surts a aquella hora
+    const sur = new Date(); sur.setHours(h, m, 0, 0);
+    if (sur < Date.now() - 60000) sur.setDate(sur.getDate() + 1);
+    const arrS = new Date(sur.getTime() + tempsRuta(prev.rt) * 1000);
+    prev.surt = sur; prev.arribar = arrS;
+    txt.textContent = T_('Si surts a les {s}, arribaràs cap a les {a}.', { s: hora(sur), a: hora(arrS) });
+    $('#b-recorda').hidden = sur <= Date.now();
+    return;
+  }
+  const arr = new Date(); arr.setHours(h, m, 0, 0);
+  if (arr < Date.now()) arr.setDate(arr.getDate() + 1);
+  const surt = NAV.horaSortida(arr, tempsRuta(prev.rt), 300);
+  prev.surt = surt; prev.arribar = arr;
+  if (surt <= Date.now()) {
+    txt.textContent = T_('Ja hauries de ser en camí: si surts ara arribaràs a les {h}.', { h: hora(NAV.arribada(prev.rt, 0).hora) });
+    $('#b-recorda').hidden = true;
+  } else {
+    txt.textContent = T_('Surt a les {s} per arribar a les {a} (amb 5 minuts de marge).', { s: hora(surt), a: hora(arr) });
+    $('#b-recorda').hidden = false;
+  }
+}
+$('#b-hora').addEventListener('click', () => { $('#hora-cos').hidden = !$('#hora-cos').hidden; if (!$('#hora-cos').hidden) $('#hora-arr').focus(); });
+$('#hora-arr').addEventListener('change', pintaHora);
+let horaMode = 'arr';
+for (const [id, mode] of [['#hm-arr', 'arr'], ['#hm-surt', 'surt']]) $(id).addEventListener('click', () => {
+  horaMode = mode;
+  $('#hm-arr').setAttribute('aria-checked', String(mode === 'arr')); $('#hm-surt').setAttribute('aria-checked', String(mode === 'surt'));
+  $('#hora-etq').textContent = mode === 'arr' ? T_('Arribada') : T_('Sortida');
+  pintaHora();
+});
+$('#b-recorda').addEventListener('click', async () => {
+  if (!prev?.surt) return;
+  const l = prev.lloc, quan = prev.surt.getTime(), titol = T_('Hora de sortir cap a {n}', { n: l.nom });
+  const textA = T_('Surt ara per arribar a les {a}.', { a: hora(prev.arribar) });
+  const uri = `geo:${l.lat},${l.lon}?q=${l.lat},${l.lon}(${encodeURIComponent(l.nom || '')})`;
+  if (NATIU) {
+    try { await NP.sistema.recorda({ quan, titol, text: textA, uri }); toast(T_('T\'avisaré a les {h}.', { h: hora(prev.surt) })); }
+    catch { toast(T_('No he pogut posar l\'avís.')); }
+    return;
+  }
+  try { if (window.Notification && Notification.permission === 'default') await Notification.requestPermission(); } catch {}
+  setTimeout(() => { toast(titol + '. ' + textA, 10000); diu(titol + '. ' + textA, 'radar'); try { new Notification(titol, { body: textA }); } catch {} }, Math.max(0, quan - Date.now()));
+  toast(T_('T\'avisaré a les {h}.', { h: hora(prev.surt) }));
+});
+
+/* ------------- On he aparcat: el desa el mòbil en desconnectar-se del Bluetooth del cotxe o d'Android Auto (Aparcat.java),
+   en arribar a la destinació, o a mà. Es veu al mapa (la «P» blava) i a la llista de llocs desats. ------------- */
+let APARCAT = null;
+try { APARCAT = JSON.parse(localStorage.getItem('xm.aparcat') || 'null'); } catch {}
+const marcaAparcat = new maplibregl.Marker({ element: Object.assign(document.createElement('div'), { className: 'marca-aparcat', innerHTML: '<span>P</span>' }) });
+marcaAparcat.getElement().addEventListener('click', (e) => { e.stopPropagation(); mostraAparcat(); });
+function configAparcat(demana) {
+  if (!NATIU) return;
+  NP.sistema.configAparcat({ actiu: AJ.aparca, demana, titol: T_('Cotxe aparcat'), text: T_('Toca per veure on l\'has deixat.') }).catch(() => {});
+}
+function pintaAparcat() {
+  const vell = !APARCAT || Date.now() - APARCAT.t > 3 * 86400000;
+  if (vell || !AJ.aparca) { marcaAparcat.remove(); return; }
+  marcaAparcat.setLngLat([APARCAT.lon, APARCAT.lat]).addTo(map);
+}
+function desaAparcat(lon, lat, origen) {
+  APARCAT = { lon: +lon, lat: +lat, t: Date.now(), origen };
+  localStorage.setItem('xm.aparcat', JSON.stringify(APARCAT));
+  if (NATIU) NP.sistema.oblidaAparcat().catch(() => {});   // el del mòbil ja és vell: mana aquest
+  pintaAparcat();
+}
+/** El del mòbil (Bluetooth / Android Auto) si és més nou que el de l'app. */
+async function llegeixAparcat() {
+  if (NATIU) {
+    try {
+      const r = await NP.sistema.aparcat();
+      if (r?.t && (!APARCAT || r.t > APARCAT.t)) { APARCAT = { lon: r.lon, lat: r.lat, t: r.t, origen: r.origen }; localStorage.setItem('xm.aparcat', JSON.stringify(APARCAT)); }
+    } catch {}
+  }
+  pintaAparcat();
+}
+const faTemps = (t) => {
+  const m = Math.round((Date.now() - t) / 60000);
+  if (m < 1) return T_('ara mateix');
+  if (m < 60) return T_('fa {m} min', { m });
+  const h = Math.round(m / 60);
+  return h < 24 ? T_('fa {h} h', { h }) : T_('fa {d} dies', { d: Math.round(h / 24) });
+};
+function textAparcat() {
+  if (!APARCAT) return '';
+  const d = jo ? NAV.dist([jo.lon, jo.lat], [APARCAT.lon, APARCAT.lat]) : null;
+  return [faTemps(APARCAT.t), d != null ? T_('a {d}', { d: NAV.distText(d, LOC()) }) : ''].filter(Boolean).join(' · ');
+}
+function mostraAparcat(parla) {
+  if (!APARCAT) { const t = T_('No sé on has aparcat.'); toast(t); if (parla) diu(t, 'radar'); return; }
+  amagaDesats(); $('#cerca').blur();
+  pintaAparcat();
+  $('#apc-text').textContent = textAparcat();
+  $('#aparcat-card').hidden = false;
+  if (!nav) {
+    const bb = new maplibregl.LngLatBounds([APARCAT.lon, APARCAT.lat], [APARCAT.lon, APARCAT.lat]);
+    if (jo && NAV.dist([jo.lon, jo.lat], [APARCAT.lon, APARCAT.lat]) < 5000) bb.extend([jo.lon, jo.lat]);
+    map.fitBounds(bb, { padding: { top: 120, bottom: 200, left: 60, right: 60 }, maxZoom: 17, duration: 600, bearing: 0, pitch: 0 });
+  }
+  if (parla) diu(() => T_('Has aparcat {t}.', { t: textAparcat() }), 'radar');
+}
+$('#apc-tanca').addEventListener('click', () => { $('#aparcat-card').hidden = true; });
+$('#apc-trobat').addEventListener('click', () => {
+  $('#aparcat-card').hidden = true; APARCAT = null; localStorage.removeItem('xm.aparcat');
+  if (NATIU) NP.sistema.oblidaAparcat().catch(() => {});
+  pintaAparcat(); toast(T_('D\'acord, ja l\'has trobat.'));
+});
+$('#apc-ves').addEventListener('click', () => {
+  if (!APARCAT) return;
+  $('#aparcat-card').hidden = true;
+  previsio({ nom: T_('Cotxe aparcat'), lloc: faTemps(APARCAT.t), lon: APARCAT.lon, lat: APARCAT.lat });
+});
+enllaca('#a-aparca', 'aparca', Boolean);
+/* Obrir-se sola en pujar al cotxe (Aparcat.java): el mòbil la deixa obrir si té «Mostra sobre altres apps». */
+function configCotxe() {
+  if (!NATIU) return;
+  NP.sistema.configCotxe({ obre: AJ.obreCotxe, titol: T_('Has pujat al cotxe'), text: T_('Toca per obrir Mapes amb el trajecte de cada dia.') })
+    .then((r) => {
+      const b = $('#b-permis-obrir');
+      b.hidden = !AJ.obreCotxe || (r?.pot && !r?.xiaomi);
+      b.textContent = !r?.pot ? T_("Deixa que s'obri sola") : T_('Xiaomi: permet les finestres emergents en segon pla');
+    }).catch(() => {});
+}
+enllaca('#a-obrecotxe', 'obreCotxe', Boolean);
+$('#a-obrecotxe').addEventListener('change', configCotxe);
+$('#b-permis-obrir').addEventListener('click', () => { NP.sistema.permisObrir().catch(() => {}); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !$('#ajustos').hidden) configCotxe(); });
+setTimeout(configCotxe, 1500);
+$('#a-aparca').addEventListener('change', () => { configAparcat(AJ.aparca); pintaAparcat(); });
+llegeixAparcat(); configAparcat(false);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) llegeixAparcat(); });
+
+/** En obrir l'app: si hi havia una ruta a mitges (de fa menys de 3 h), pregunta si es vol continuar. */
+function ofereixReprendre() {
+  let e = null;
+  try { e = JSON.parse(localStorage.getItem('xm.enCurs') || 'null'); } catch {}
+  if (!e?.lloc || Date.now() - e.t > 3 * 3600000) { localStorage.removeItem('xm.enCurs'); return; }
+  if (nav || prev) return;
+  const box = $('#reprendre');
+  $('#rep-nom').textContent = e.lloc.nom;
+  box.hidden = false;
+  const tanca = () => { box.hidden = true; };
+  $('#rep-si').onclick = async () => {
+    tanca();
+    if (!(await vesDirecte(e.lloc))) { toast(T_('No s\'ha pogut calcular la ruta.')); return; }
+    if (e.parada && nav) { nav.mes = (e.mes || []).slice(); afegeixParada(e.parada); }
+  };
+  $('#rep-no').onclick = () => { tanca(); localStorage.removeItem('xm.enCurs'); };
+}
+setTimeout(ofereixReprendre, 1200);
+
+/* -------------------- Ubicacions d'altres apps (WhatsApp, correu, Google Maps, enllaços geo:) -------------------- */
+async function obreUbicacio(text) {
+  if (/^xmaparcat:/.test(text)) { await llegeixAparcat(); mostraAparcat(); return; }
+  if (/^xmcasa:/.test(text)) {   // accés directe «Porta'm a casa»
+    const [lat, lon] = text.slice(7).split(',').map(Number);
+    const c = LLOCS.casa || (isFinite(lat) && isFinite(lon) ? { nom: T_('Casa'), lloc: '', lat, lon } : null);
+    const aqui = posActual();
+    if (c && aqui && !nav && NAV.dist([aqui.lon, aqui.lat], [c.lon, c.lat]) < 150) { toast(T_('Ja ets a casa.'), 4000); return; }
+    if (c) { if (nav && !confirm(T_('Vols canviar la destinació?'))) return; vesDirecte(c); }
+    return;
+  }
+  if (/^xmcotxe:/.test(text)) {   // s'ha obert sola en connectar-se al Bluetooth del cotxe
+    if (nav || prev) return;
+    if (jo && Date.now() - (jo.t || 0) < 120000) comprovaHabitual(true); else habitualCotxe = true;
+    return;
+  }
+  let r = NAV.llegeixUbicacio(text);
+  if (r?.curt) {
+    // Enllaç curt de Google Maps: s'obre per saber on porta
+    try {
+      const H = window.Capacitor?.Plugins?.CapacitorHttp;
+      if (!H) throw new Error('navegador');
+      const res = await H.request({ url: r.curt, method: 'GET', responseType: 'text', connectTimeout: 10000, readTimeout: 10000 });
+      r = NAV.llegeixUbicacio(res.url || '') || NAV.llegeixUbicacio((/https:\/\/www\.google\.[^"'\s]+\/maps[^"'\s]*/.exec(res.data || '') || [])[0] || '');
+    } catch { r = null; }
+  }
+  if (!r) { toast(T_('No he entès aquesta ubicació.')); return; }
+  if (nav) { if (!confirm(T_('Vols canviar la destinació?'))) return; acaba(); }
+  if (prev) tancaPrev();
+  if (r.q) { $('#cerca').value = r.q; amagaDesats(); cerca(true); return; }
+  const nom = r.nom ? { nom: r.nom, lloc: '' } : await nomLloc(r.lon, r.lat);
+  previsio({ lon: r.lon, lat: r.lat, ...nom });
+}
+if (NATIU) {
+  accesCasa();
+  NP.sistema.addListener('obre', (e) => { if (e?.text) obreUbicacio(e.text); });
+  NP.sistema.pendent().then((e) => { if (e?.text) setTimeout(() => obreUbicacio(e.text), 800); }).catch(() => {});
+} else {
+  const q = new URLSearchParams(location.search).get('obre');
+  if (q) setTimeout(() => obreUbicacio(q), 1500);
+}
+
+/* -------------------- Android Auto: estat per a la plantilla de navegació i ordres del cotxe -------------------- */
+const pngs = new Map();
+/** SVG → PNG (data URL) per a les icones de la plantilla (fletxa de la maniobra i carrils). */
+function svgPng(svg, w, h) {
+  const k = w + 'x' + h + svg;
+  if (pngs.has(k)) return Promise.resolve(pngs.get(k));
+  return new Promise((ok) => {
+    let codi = svg.includes('xmlns=') ? svg : svg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    codi = codi.replace('<svg', `<svg width="${w}" height="${h}"`);
+    const img = new Image();
+    img.onload = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h); const u = c.toDataURL('image/png'); pngs.set(k, u); ok(u); };
+    img.onerror = () => ok('');
+    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(codi);
+  });
+}
+const textNet = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.trim(); };
+let cotxeT = 0, cotxeIdx = -1, cotxeIcona = '', cotxeCarrils = '';
+async function estatCotxe(rt, idx, seg, m, a, lim) {
+  if (idx !== cotxeIdx) {
+    cotxeIdx = idx;
+    cotxeIcona = await svgPng(iconaPas(seg, '#FFFFFF'), 128, 128);
+    const c = seg.carrils;
+    cotxeCarrils = c && c.length > 1 && c.some((x) => !x.bo)
+      ? await svgPng(`<svg viewBox="0 0 ${48 * c.length} 52">${c.map((l, i) => carrilSvg(l).replace('<svg viewBox="0 0 48 52">', `<svg x="${48 * i}" width="48" height="52" viewBox="0 0 48 52">`)).join('')}</svg>`, 40 * c.length, 44) : '';
+  }
+  if (Date.now() - cotxeT < 900 && m > 30) return;
+  cotxeT = Date.now();
+  const ex = seg.exit ? seg.exit.split(';')[0] : '';
+  window.XMCotxe.estat(JSON.stringify({
+    nav: true, tipus: seg.tipus, mod: seg.mod, rotonda: seg.sortida || 0, sortida: ex,
+    cap: textNet($('#man-cap').innerHTML) || NAV.accio(seg, T_), accio: NAV.accio(seg, T_), icona: cotxeIcona, carrils: cotxeCarrils,
+    dirs: (seg.carrils || []).map((l) => ({ dir: l.dir, bo: l.bo, usa: l.usa })),
+    m: Math.round(m), resta: Math.round(a.m), s: Math.round(a.s), hora: a.hora.getTime(), limit: lim || 0, silenci, desti: nav.lloc.nom,
+  }));
+}
+function estatCotxeBuit() { if (COTXE) { cotxeIdx = -1; window.XMCotxe.estat(JSON.stringify({ nav: false, silenci })); } }
+if (COTXE) {
+  window.XM_COTXE = {
+    gps: (lon, lat, acc, vel, rumb, t) => novaPosicio({ lon, lat, acc, vel: vel >= 0 ? vel : null, rumb: rumb >= 0 ? rumb : null, t: t || Date.now() }),
+    area: (l, t, r, b) => { areaCotxe = { l, t, r, b }; if (nav && seguint && jo) posicio(jo, 300); },
+    pan: (dx, dy) => { if (nav) deixaDeSeguir(); map.panBy([dx, dy], { duration: 0 }); },
+    zoom: (f) => { if (nav) deixaDeSeguir(); map.zoomTo(map.getZoom() + Math.log2(f), { duration: 200 }); },
+    centra: () => { if (nav) { seguint = true; vistaGeneral = false; if (jo) posicio(jo, 400); } else if (jo) map.easeTo({ center: [jo.lon, jo.lat], zoom: 15 }); },
+    llocs: () => JSON.stringify({ casa: LLOCS.casa, feina: LLOCS.feina, pref: LLOCS.pref.slice(0, 8), rec: LLOCS.rec.slice(0, 8) }),
+    cerca: async (q, id) => {
+      const c = jo ? { lat: jo.lat, lng: jo.lon } : map.getCenter();
+      let l = [];
+      q = netejaNum(q);
+      if (!navigator.onLine) { try { l = await cercaLocal(q, c); } catch {} }
+      else { try { l = await cercaPhoton(q, c); } catch { try { l = await cercaNominatim(q, c); } catch { try { l = await cercaLocal(q, c); } catch {} } } l = await ambPortals(q, c, l); }
+      window.XMCotxe.resultats(id, JSON.stringify(l.slice(0, 8)));
+    },
+    ves: async (json) => { if (!(await vesDirecte(JSON.parse(json)))) window.XMCotxe.error(T_('No s\'ha pogut calcular la ruta.')); },
+    acaba: () => { if (nav) acaba(); estatCotxeBuit(); },
+    veu: () => { canviaVeu(); estatCotxeBuit(); if (nav) cotxeT = 0; },
+    obre: (t) => obreUbicacio(t),
+  };
+  window.XMCotxe.llest(JSON.stringify({ acaba: T_('Acaba'), cerca: T_('On vols anar?'), casa: T_('Casa'), feina: T_('Feina'), recents: T_('Recents'),
+    preferits: T_('Preferits'), res: T_('No he trobat res.'), silencia: T_('Silencia la veu'), activa: T_('Activa la veu'), calcula: T_('Calculant la ruta…'),
+    gps: T_('Cal el permís d\'ubicació per navegar.'), sortida: T_('Sortida {n}', { n: '#' }) }));
+}
+
+// Per provar al navegador: XM.posicio(lon, lat, kmh, rumb) simula una posició del GPS.
+window.XM = { missatge: missatgeNou, get WA() { return WA; }, habitual: () => comprovaHabitual(true), destiHabitual, map, posicio: (lon, lat, kmh = 50, rumb = 0) => { jo = { lon, lat, vel: kmh / 3.6, rumb, acc: 5, t: Date.now() }; novaPosicio(jo); }, get nav() { return nav; }, get sim() { return sim; }, get prev() { return prev; },
+  previsio, comenca, afegeixParada, cercaParades, AV, get ZBE() { return ZBE; }, obreUbicacio, ordreVeu, provaAlternativa, avisVel, get exces() { return { excesDes, excesDit, silenci }; } };
+gps();

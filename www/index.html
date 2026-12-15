@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="ca">
+<head>
+  <meta charset="utf-8">
+  <!-- CSP: només codi de l'app. Mapa (OpenFreeMap), rutes i límits (Valhalla, FOSSGIS), cerca de llocs (Photon, Nominatim),
+       preus de les gasolineres (Ministeri), obres i talls (SCT, DGT: a l'APK pel client HTTP natiu), seguiment en directe (api.xoriguer.dev) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data: https://tiles.openfreemap.org https://valhalla1.openstreetmap.de https://photon.komoot.io https://nominatim.openstreetmap.org https://www.cartociudad.es https://energia.serviciosmin.gob.es https://www.gencat.cat https://nap.dgt.es https://api.open-meteo.com https://api.xoriguer.dev https://xoriguer.dev https://xorigu3r.github.io https://www.ign.es https://server.arcgisonline.com; media-src 'none'; frame-src 'none'; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="theme-color" content="#1E2A3B">
+  <title>Xoriguer Mapes</title>
+  <meta name="description" content="Navegador per al cotxe: rutes amb veu, carrils i sortides, evitar peatges, radars i llocs a prop.">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="idioma-inici.js"></script>
+</head>
+<body class="explora">
+  <div id="mapa"></div>
+
+  <!-- ================= Cerca ================= -->
+  <div id="cerca-caixa" class="flota cerca-caixa">
+    <div class="cerca-fila">
+      <svg class="lupa" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15.5 15.5 L21 21" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+      <input id="cerca" type="search" placeholder="On vols anar?" autocomplete="off" enterkeyhint="search">
+      <button id="b-mic" class="b-mic" aria-label="Cerca per veu"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+      <button id="b-ajustos" class="b-ajustos" aria-label="Ajustos">⚙</button>
+    </div>
+    <div id="xips-mapa" class="xips-mapa" role="toolbar">
+      <button class="xip-mapa" data-x="menjar" aria-pressed="false"><span class="poi-ic menjar"></span><span>Restaurants</span></button>
+      <button class="xip-mapa" data-x="dormir" aria-pressed="false"><span class="poi-ic dormir"></span><span>Hotels</span></button>
+      <button class="xip-mapa" data-x="gas" aria-pressed="false"><span class="poi-ic gas"></span><span>Gasolineres</span></button>
+      <button class="xip-mapa" data-x="super" aria-pressed="false"><span class="poi-ic super"></span><span>Supermercats</span></button>
+      <button class="xip-mapa" data-x="cafe" aria-pressed="false"><span class="poi-ic cafe"></span><span>Cafès</span></button>
+      <button class="xip-mapa" data-x="farmacia" aria-pressed="false"><span class="poi-ic farmacia"></span><span>Farmàcies</span></button>
+      <button class="xip-mapa" data-x="aparcar" aria-pressed="false"><span class="poi-ic aparcar"></span><span>Aparcaments</span></button>
+      <button class="xip-mapa" data-x="carrega" aria-pressed="false"><span class="poi-ic carrega"></span><span>Carregadors</span></button>
+      <button class="xip-mapa" data-x="mirador" aria-pressed="false"><span class="poi-ic mirador"></span><span>Miradors</span></button>
+      <button class="xip-mapa" data-x="fonts" aria-pressed="false"><span class="poi-ic fonts"></span><span>Fonts</span></button>
+      <button class="xip-mapa" data-x="lavabos" aria-pressed="false"><span class="poi-ic lavabos"></span><span>Lavabos</span></button>
+      <button class="xip-mapa" data-x="picnic" aria-pressed="false"><span class="poi-ic picnic"></span><span>Pícnic</span></button>
+    </div>
+    <div id="cerca-res" class="cerca-res" hidden></div>
+    <div id="desats" class="desats" hidden></div>
+  </div>
+
+  <!-- ================= Llista de girs de la ruta (com «Indicacions» d'Apple Maps) ================= -->
+  <div id="passos" class="flota panell passos" hidden>
+    <div class="pan-cap">
+      <button id="b-tanca-passos" class="enrere" aria-label="Tanca"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="pan-titol"><div class="pan-nom">Indicacions</div><div id="passos-sub" class="pan-lloc"></div></div>
+    </div>
+    <div id="passos-llista" class="pan-cos passos-llista"></div>
+  </div>
+
+  <!-- ================= Previsió de la ruta (com Apple Maps: rutes amb «Ves» i llocs a prop) ================= -->
+  <div id="previsio" class="flota panell" hidden>
+    <div class="pan-cap">
+      <button id="b-tanca-prev" class="enrere" aria-label="Tanca"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="pan-titol"><div id="prev-nom" class="pan-nom"></div><div id="prev-lloc" class="pan-lloc"></div></div>
+      <span class="espai"></span>
+      <button id="b-desa" class="b-desa" aria-label="Desa el lloc">☆</button>
+    </div>
+    <div class="pan-cos">
+      <div id="rutes" class="rutes"></div>
+      <div id="prev-avis" class="pan-avis"></div>
+      <div id="prev-extres" class="prev-extres"></div>
+      <button id="b-passos-prev" class="xip b-passos">Indicacions</button>
+      <div class="hora-sortida">
+        <button id="b-hora" class="xip">🕘 Surt o arriba a una hora</button>
+        <div id="hora-cos" class="hora-cos" hidden>
+          <div class="hora-mode" role="radiogroup">
+            <button id="hm-arr" class="xip" role="radio" aria-checked="true">Arriba a les</button>
+            <button id="hm-surt" class="xip" role="radio" aria-checked="false">Surt a les</button>
+          </div>
+          <label><span id="hora-etq">Arribada</span> <input id="hora-arr" type="time"></label>
+          <span id="hora-txt" class="hora-txt"></span>
+          <button id="b-recorda" class="xip" hidden>Avisa'm quan hagi de sortir</button>
+        </div>
+      </div>
+      <div class="xips">
+        <button id="x-peatges" class="xip" aria-pressed="true">Sense peatges</button>
+        <button id="x-autopistes" class="xip" aria-pressed="false">Sense autopistes</button>
+        <button id="x-panorama" class="xip" aria-pressed="false">Panoràmica</button>
+      </div>
+      <div class="pan-sub">A prop de la destinació</div>
+      <div class="pestanyes" role="tablist">
+        <button class="pestanya" data-cat="menjar" role="tab"><span class="poi-ic menjar"></span><span>Restaurants</span></button>
+        <button class="pestanya" data-cat="dormir" role="tab"><span class="poi-ic dormir"></span><span>Hotels</span></button>
+        <button class="pestanya" data-cat="veure" role="tab"><span class="poi-ic veure"></span><span>Què veure</span></button>
+        <button class="pestanya" data-cat="aparcar" role="tab"><span class="poi-ic aparcar"></span><span>Aparcar</span></button>
+      </div>
+      <div id="llocs" class="llocs"></div>
+      <button id="b-simula" class="simula">Prova-la (simulació)</button>
+    </div>
+  </div>
+
+  <!-- ================= Navegació (com CarPlay) ================= -->
+  <div id="nav" hidden>
+    <div class="nav-esq">
+      <div id="maniobra" class="carta maniobra">
+        <div class="man-dalt">
+          <div id="carrils" class="carrils" hidden></div>
+          <div id="man-icona" class="man-icona"></div>
+        </div>
+        <div class="man-fila">
+          <div class="man-dist" id="man-dist"></div>
+          <span id="man-semafor" class="semafor" title="Al semàfor" hidden><i></i><i></i><i></i></span>
+          <span class="espai"></span>
+          <span id="man-sortida" class="sortida" hidden></span>
+        </div>
+        <div id="man-cap" class="man-cap"></div>
+        <div id="seguent" class="seguent" hidden>
+          <span id="seg-icona" class="seg-icona"></span><span id="seg-text" class="seg-text"></span>
+        </div>
+      </div>
+      <div id="radar-avis" class="carta radar-avis" hidden></div>
+      <div id="obra-avis" class="carta radar-avis obra-avis" hidden></div>
+      <div id="informa" class="carta informa" hidden>
+        <div class="inf-cap"><b>Què hi ha?</b><button id="b-tanca-informa" class="inf-x" aria-label="Tanca">✕</button></div>
+        <div class="inf-graella">
+          <button data-t="control"><span>👮</span>Control</button>
+          <button data-t="accident"><span>💥</span>Accident</button>
+          <button data-t="aturat"><span>🚗</span>Cotxe aturat</button>
+          <button data-t="objecte"><span>📦</span>Objecte a la calçada</button>
+          <button data-t="embus"><span>🚦</span>Embús</button>
+          <button data-t="obra"><span>🚧</span>Obres</button>
+          <button data-t="perill"><span>⚠️</span>Perill</button>
+        </div>
+      </div>
+      <span class="espai"></span>
+      <div id="menu-nav" class="carta menu-nav" hidden>
+        <button id="b-casa-nav" class="menu-b">🏠 Porta'm a casa</button>
+        <button id="b-parada" class="menu-b">Afegeix una parada</button>
+        <button id="b-treu-parada" class="menu-b" hidden>Treu la parada</button>
+        <button id="b-ordena" class="menu-b" hidden>Ordena les parades</button>
+        <button id="b-comparteix" class="menu-b">Comparteix l'arribada</button>
+        <button id="b-silenci" class="menu-b">Silencia la veu</button>
+        <button id="b-general" class="menu-b">Vista general</button>
+        <button id="b-passos" class="menu-b">Indicacions</button>
+        <button id="b-acaba" class="menu-b acaba">Acaba la ruta</button>
+        <button id="b-surt-nav" class="menu-b acaba nomes-natiu">Surt de l'app</button>
+      </div>
+      <div id="arribada" class="carta arribada">
+        <div class="arr-xifra"><b id="arr-hora">--:--</b><small>Arribada</small></div>
+        <div class="arr-xifra"><b id="arr-min">--</b><small>min</small></div>
+        <div class="arr-xifra"><b id="arr-km">--</b><small>km</small></div>
+        <button id="b-fi" class="b-fi" aria-label="Acaba la ruta"><svg viewBox="0 0 24 24"><path d="M6 6 L18 18 M18 6 L6 18" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round"/></svg></button>
+        <button id="b-menu" class="b-menu" aria-label="Opcions de la ruta"><svg viewBox="0 0 24 24"><path d="M6 15 L12 9 L18 15" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+    <div id="escolto" class="escolto" hidden><span class="ona"></span>T'escolto…</div>
+    <div class="nav-dreta">
+      <div id="limit" class="limit" hidden><span id="limit-n"></span></div>
+      <div id="vel" class="vel" hidden><b id="vel-n">0</b><small>km/h</small></div>
+      <span class="espai"></span>
+      <button id="b-centra" class="rodo" aria-label="Centra el mapa" hidden><svg viewBox="0 0 24 24"><path d="M20 4 L4 11 L11.5 12.5 L13 20 Z" fill="currentColor"/></svg></button>
+      <!-- el botó de la veu just a sobre del de la simulació (a baix de tot): no es mou quan surt o s'amaga el de centrar -->
+      <button id="b-informa" class="rodo b-informa" aria-label="Avisa d'un perill"><svg viewBox="0 0 24 24"><path d="M12 3 L22.5 20.5 H1.5 Z" fill="currentColor"/><path d="M12 9.5 V14.5 M12 17.3 V17.4" stroke="#444D51" stroke-width="2.4" stroke-linecap="round"/></svg></button>
+      <button id="b-veu" class="rodo" aria-label="Silencia la veu" aria-pressed="false"></button>
+      <button id="b-sim-vel" class="rodo" aria-label="Velocitat de la simulació" hidden>×1</button>
+    </div>
+    <div id="via-actual" class="via-actual" hidden></div>
+  </div>
+
+  <!-- ================= Parada a mig camí (durant la navegació) ================= -->
+  <div id="parades" class="flota panell parades" hidden>
+    <div class="pan-cap">
+      <button id="b-tanca-parades" class="enrere" aria-label="Tanca"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="pan-titol"><div class="pan-nom">Afegeix una parada</div><div class="pan-lloc">Al llarg de la ruta, sense perdre-la</div></div>
+    </div>
+    <div class="pan-cos">
+      <div class="pestanyes" role="tablist">
+        <button class="pestanya" data-pc="gas" role="tab"><span class="poi-ic gas"></span><span>Gasolineres</span></button>
+        <button class="pestanya" data-pc="carrega" role="tab"><span class="poi-ic carrega"></span><span>Carregadors</span></button>
+        <button class="pestanya" data-pc="descans" role="tab"><span class="poi-ic descans"></span><span>Àrees de descans</span></button>
+        <button class="pestanya" data-pc="menjar" role="tab"><span class="poi-ic menjar"></span><span>Cafès</span></button>
+      </div>
+      <div id="parades-llista" class="llocs"></div>
+    </div>
+  </div>
+
+  <!-- ================= Desar un lloc ================= -->
+  <div id="desa-full" class="vel-fons" hidden>
+    <div class="fulla">
+      <h3>Desa el lloc</h3>
+      <label>Nom <input id="desa-nom" type="text" maxlength="60" autocomplete="off"></label>
+      <label>Tipus <select id="desa-tipus"></select></label>
+      <div class="fulla-b">
+        <button id="desa-treu" class="perill" hidden>Treu-lo</button>
+        <span class="espai"></span>
+        <button id="desa-no">Cancel·la</button>
+        <button id="desa-ok" class="pri">Desa</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="b-capa" class="rodo flota b-jo b-capa" aria-label="Satèl·lit"><svg viewBox="0 0 24 24"><path d="M12 3 L22 8.5 L12 14 L2 8.5 Z" fill="currentColor"/><path d="M4 12.5 L12 17 L20 12.5 M4 16.5 L12 21 L20 16.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
+  <button id="b-jo" class="rodo flota b-jo" aria-label="On soc"><svg viewBox="0 0 24 24"><path d="M20 4 L4 11 L11.5 12.5 L13 20 Z" fill="currentColor"/></svg></button>
+  <div id="toast" class="toast" hidden></div>
+  <div id="aparcat-card" class="aparcat-card" hidden>
+    <span class="apc-ic">P</span>
+    <div class="apc-cos"><b>Cotxe aparcat</b><small id="apc-text"></small></div>
+    <button id="apc-tanca" class="apc-x" aria-label="Tanca">✕</button>
+    <div class="apc-botons"><button id="apc-trobat" class="b-rep-no">Ja l'he trobat</button><button id="apc-ves" class="b-rep-si">Ves-hi</button></div>
+  </div>
+  <div id="proposta" class="reprendre proposta" hidden>
+    <div class="rep-text"><small id="prop-titol"></small><b id="prop-nom"></b><small id="prop-det"></small></div>
+    <button id="prop-no" class="b-rep-no">No</button>
+    <button id="prop-si" class="b-rep-si">Ves-hi</button>
+  </div>
+  <div id="reprendre" class="reprendre" hidden>
+    <div class="rep-text"><small>Vols continuar la ruta?</small><b id="rep-nom"></b></div>
+    <button id="rep-no" class="b-rep-no">No</button>
+    <button id="rep-si" class="b-rep-si">Continua</button>
+  </div>
+
+  <!-- ================= Ajustos ================= -->
+  <div id="ajustos" class="full" hidden>
+    <div class="full-cos">
+      <div class="barra"><h2>Ajustos</h2><span class="espai"></span><button id="b-tanca-ajustos" class="icona discret" aria-label="Tanca">✕</button></div>
+
+      <button id="b-surt" class="b-surt nomes-natiu">Surt de l'app</button>
+
+      <h3>Veu</h3>
+      <label>Què diu
+        <select id="a-parla">
+          <option value="tot">Tot: girs, carrils, radars</option>
+          <option value="tranquil">Tranquil: només el necessari</option>
+          <option value="girs">Només els girs i els radars</option>
+          <option value="radars">Només els radars</option>
+          <option value="res">Res</option>
+        </select>
+      </label>
+      <label>Idioma de la veu
+        <select id="a-llveu">
+          <option value="">El de l'app</option>
+          <option value="ca">Català</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="en">English</option>
+          <option value="eu">Euskara</option>
+          <option value="gl">Galego</option>
+        </select>
+      </label>
+      <label id="l-veu">Veu <select id="a-veu"></select></label>
+      <div id="neural" class="neural" hidden>
+        <b>Veu natural sense connexió</b>
+        <p id="neural-text" class="suau petit"></p>
+        <label id="l-neural" class="check" hidden><input id="a-neural" type="checkbox"> Fes-la servir</label>
+        <div class="neural-b"><button id="b-neural" class="b-secundari"></button><button id="b-neural-esb" class="enllac" hidden>Esborra-la</button></div>
+        <p id="neural-cred" class="suau petit"></p>
+      </div>
+      <p id="veu-falta" class="nota" hidden>El mòbil no té cap veu en aquest idioma. <button id="b-instala-veu" class="enllac">Instal·la-la</button></p>
+      <label id="l-sortida" hidden>Per on surt la veu
+        <select id="a-sortida">
+          <option value="auto">Automàtic: pel cotxe si hi ha Bluetooth</option>
+          <option value="trucada">Bluetooth del cotxe (com una trucada)</option>
+          <option value="multimedia">Com la música (abaixa la música)</option>
+          <option value="altaveu">Altaveu del mòbil</option>
+        </select>
+      </label>
+      <label>Velocitat de la veu <input id="a-ritme" type="range" min="0.7" max="1.4" step="0.05"></label>
+      <label id="l-volum">Volum <input id="a-volum" type="range" min="0.2" max="1" step="0.05"></label>
+      <label class="check nomes-natiu-flex"><input id="a-paraula" type="checkbox"> Escolta «Ei Xavi» durant la ruta</label>
+      <p class="suau petit nomes-natiu">Digues «Ei Xavi», espera el bip i demana: «porta'm a casa», «quant falta?», «afegeix una gasolinera», «on he aparcat?», «calla», «acaba la ruta»…</p>
+      <button id="b-idiomes-veu" class="b-secundari nomes-natiu">Baixa l'idioma per entendre't sense connexió</button>
+      <button id="b-prova-veu">Prova la veu</button>
+
+      <div id="wa-sec" hidden>
+      <h3 class="nomes-natiu">WhatsApp</h3>
+      <label class="check nomes-natiu-flex"><input id="a-whatsapp" type="checkbox"> Llegeix en veu alta els missatges de WhatsApp durant la ruta</label>
+      <label class="check nomes-natiu-flex"><input id="a-warespon" type="checkbox"> Pregunta'm si vull respondre (dictant)</label>
+      <label class="check nomes-natiu-flex"><input id="a-waaudios" type="checkbox"> Fes sonar els àudios</label>
+      <p id="wa-estat" class="suau petit nomes-natiu"></p>
+      <button id="b-wa-acces" class="b-secundari nomes-natiu" hidden>Dona accés a les notificacions</button>
+      <button id="b-wa-carpeta" class="b-secundari nomes-natiu" hidden>Tria la carpeta dels àudios de WhatsApp</button>
+      <p class="suau petit nomes-natiu">Per als àudios, s'obre la carpeta «WhatsApp Voice Notes»: toca «Utilitza aquesta carpeta» i després «Permet». Els missatges no surten del mòbil. Abans d'enviar una resposta te la llegeixo, i només l'envio si dius «sí».</p>
+      </div>
+
+      <h3>Ruta</h3>
+      <label class="check"><input id="a-peatges" type="checkbox"> Evita els peatges per defecte</label>
+      <label class="check"><input id="a-radars" type="checkbox"> Avisa dels radars</label>
+      <label class="check"><input id="a-meteo" type="checkbox"> Avisa de la pluja, la neu, el gel o la boira a la ruta</label>
+      <label class="check"><input id="a-descans" type="checkbox"> Proposa'm parar a descansar en els trajectes de més de 2 hores</label>
+      <label class="check"><input id="a-aparcadesti" type="checkbox"> Quan falten 5 minuts, proposa'm un aparcament a prop de la destinació</label>
+      <label class="check"><input id="a-habitual" type="checkbox"> En obrir l'app, avisa'm del trànsit dels trajectes de cada dia</label>
+      <label class="check nomes-natiu-flex"><input id="a-obrecotxe" type="checkbox"> Obre Mapes quan el mòbil es connecti al Bluetooth del cotxe</label>
+      <p class="suau petit nomes-natiu">Amb el trajecte de cada dia ja proposat. Si Android no la deixa obrir sola, surt un avís per obrir-la amb un toc.</p>
+      <button id="b-permis-obrir" class="b-secundari nomes-natiu" hidden>Deixa que s'obri sola</button>
+      <label class="check"><input id="a-aparca" type="checkbox"> Recorda on aparco el cotxe</label>
+      <p class="suau petit nomes-natiu">Quan el mòbil es desconnecta del Bluetooth del cotxe o d'Android Auto, o quan arribes a la destinació.</p>
+      <label>Si passes el límit de velocitat
+        <select id="a-avisvel">
+          <option value="so">Fes un xiulet</option>
+          <option value="veu">Digues-ho amb la veu</option>
+          <option value="no">No avisis</option>
+        </select>
+      </label>
+      <label>Marge abans d'avisar
+        <select id="a-margevel">
+          <option value="0">Cap</option>
+          <option value="3">3 km/h</option>
+          <option value="5">5 km/h</option>
+          <option value="10">10 km/h</option>
+        </select>
+      </label>
+
+      <h3>Vehicle</h3>
+      <label>Tipus de vehicle
+        <select id="a-vehicle">
+          <option value="cotxe">Cotxe</option>
+          <option value="moto">Moto</option>
+          <option value="remolc">Cotxe amb remolc (màxim 90 km/h)</option>
+          <option value="furgoneta">Furgoneta o autocaravana</option>
+          <option value="camio">Camió</option>
+        </select>
+      </label>
+      <div id="l-mides" class="mides" hidden>
+        <label>Alçada (m)<input id="a-alcada" type="number" min="1" max="6" step="0.1" inputmode="decimal"></label>
+        <label>Pes (t)<input id="a-pes" type="number" min="0.5" max="60" step="0.1" inputmode="decimal"></label>
+        <label>Llargada (m)<input id="a-llarg" type="number" min="2" max="25" step="0.5" inputmode="decimal"></label>
+        <p class="suau petit">La ruta evita els ponts i túnels massa baixos i les vies amb límit de pes o de llargada que coneix OpenStreetMap.</p>
+      </div>
+      <label>Etiqueta ambiental (per a les zones de baixes emissions)
+        <select id="a-etiqueta">
+          <option value="">No ho sé</option>
+          <option value="A">Sense etiqueta</option>
+          <option value="B">B (groga)</option>
+          <option value="C">C (verda)</option>
+          <option value="ECO">ECO</option>
+          <option value="0">0 emissions (blava)</option>
+        </select>
+      </label>
+      <label>Combustible (per als preus de les gasolineres)
+        <select id="a-combustible">
+          <option value="g95">Gasolina 95</option>
+          <option value="g98">Gasolina 98</option>
+          <option value="diesel">Gasoil</option>
+          <option value="dieselPlus">Gasoil prèmium</option>
+          <option value="glp">GLP</option>
+          <option value="electric">Elèctric</option>
+        </select>
+      </label>
+      <label id="l-consum">Consum del cotxe (litres cada 100 km)<input id="a-consum" type="number" min="2" max="30" step="0.1" inputmode="decimal"></label>
+      <label id="l-autonomia" hidden>Autonomia amb la bateria plena (km)<input id="a-autonomia" type="number" min="50" max="1500" step="10" inputmode="numeric"></label>
+      <label id="l-consumkwh" hidden>Consum del cotxe (kWh cada 100 km)<input id="a-consumkwh" type="number" min="8" max="40" step="0.5" inputmode="decimal"></label>
+      <p class="suau petit">Per calcular quant costa cada ruta (combustible i peatges).</p>
+      <label class="check"><input id="a-asfalt" type="checkbox"> Evita els camins sense asfaltar</label>
+      <label class="check"><input id="a-ferris" type="checkbox"> Evita els ferris</label>
+      <label class="check"><input id="a-principals" type="checkbox"> Prefereix les carreteres principals (sense dreceres per carrerons)</label>
+      <p class="suau petit">Per evitar un carrer, mantén premuda la línia blava de la ruta en aquell punt.</p>
+      <label class="check"><input id="a-obres" type="checkbox"> Avisa de les obres, talls i accidents (DGT i Servei Català de Trànsit)</label>
+      <label class="check"><input id="a-gent" type="checkbox"> Avisos de la gent (controls, accidents, cotxes aturats, embussos…)</label>
+
+      <h3>Mapa</h3>
+      <label>Colors
+        <select id="a-mode">
+          <option value="auto">Automàtic (dia i nit)</option>
+          <option value="dia">Sempre de dia</option>
+          <option value="nit">Sempre de nit</option>
+        </select>
+      </label>
+      <label class="check"><input id="a-3d" type="checkbox"> Edificis en relleu en navegar</label>
+      <label>Estalvi de bateria
+        <select id="a-estalvi">
+          <option value="auto">Quan quedi menys del 20 %</option>
+          <option value="sempre">Sempre</option>
+          <option value="mai">Mai</option>
+        </select>
+      </label>
+
+      <h3>Mapes sense connexió</h3>
+      <p class="suau petit">El mapa es veu sense cobertura, també als túnels i a la muntanya. Per calcular rutes i cercar sense connexió, baixa també el paquet de «Rutes i cerca sense connexió».</p>
+      <div id="paquets" class="paquets"></div>
+      <p id="paquets-info" class="suau petit"></p>
+
+      <h3>Rutes i cerca sense connexió</h3>
+      <p class="suau petit">Amb aquest paquet, Mapes calcula les rutes i busca pobles, carrers i llocs encara que no hi hagi cobertura. La ruta ha de començar i acabar dins la zona.</p>
+      <div id="rutes-paq" class="paquets"></div>
+      <p id="rutes-info" class="suau petit"></p>
+
+      <h3>Idioma</h3>
+      <select id="a-idioma">
+        <option value="">Automàtic</option>
+        <option value="ca">Català</option>
+        <option value="es">Español</option>
+        <option value="fr">Français</option>
+        <option value="en">English</option>
+        <option value="eu">Euskara</option>
+        <option value="gl">Galego</option>
+      </select>
+
+      <p class="suau petit">Mapa © OpenStreetMap i OpenFreeMap · Rutes: Valhalla (FOSSGIS) · Cerca: Photon i Nominatim · Radars: DGT, SCT i OpenStreetMap · Obres i talls: DGT i Servei Català de Trànsit · Preus dels carburants: Ministeri per a la Transició Ecològica.</p>
+      <p class="suau petit" id="versio"></p>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="traduccions.js"></script>
+  <script src="traduccions-eu-gl.js"></script>
+  <script src="logica.js"></script>
+  <script src="dades.js"></script>
+  <script src="capacitor.js"></script>
+  <script src="xoriguer-actualitza.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

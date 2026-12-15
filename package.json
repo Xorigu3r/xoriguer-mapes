@@ -1,0 +1,24 @@
+{
+  "name": "xoriguer-mapes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Navegador per al cotxe: rutes amb veu, carrils i sortides, sense peatges, radars i llocs a prop",
+  "scripts": {
+    "test": "node test.mjs",
+    "serve": "node scripts/serve.mjs 8820",
+    "icons": "python -I eines/genera_logo.py && npx capacitor-assets generate --android --iconBackgroundColor #1E2A3B --splashBackgroundColor #1E2A3B --splashBackgroundColorDark #1E2A3B",
+    "copy:cap": "node scripts/copia-lib.mjs",
+    "sync": "npm run copy:cap && npx cap sync android",
+    "apk": "python -I scripts/construeix.py"
+  },
+  "dependencies": {
+    "@capacitor-community/background-geolocation": "1.3.1",
+    "@capacitor-community/keep-awake": "8.0.1",
+    "@capacitor/android": "8.6.0",
+    "@capacitor/core": "8.6.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "8.6.0"
+  }
+}

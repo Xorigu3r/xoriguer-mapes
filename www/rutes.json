@@ -1,0 +1,52 @@
+{
+ "generat": "2026-12-14",
+ "paquets": [
+  {
+   "id": "es-catalunya",
+   "nom": "Catalunya",
+   "bounds": [
+    0.15,
+    40.5,
+    3.35,
+    42.9
+   ],
+   "data": "2026-12-14",
+   "rutes": {
+    "url": "https://github.com/Xorigu3r/xoriguer-radars/releases/download/rutes/es-catalunya.tar",
+    "bytes": 341596160
+   },
+   "cerca": {
+    "url": "https://github.com/Xorigu3r/xoriguer-radars/releases/download/rutes/es-catalunya.cerca.tsv",
+    "bytes": 30121103
+   }
+  },
+  {
+   "id": "es-espanya",
+   "nom": "Espanya i Andorra",
+   "bounds": [
+    -9.4,
+    35.9,
+    4.4,
+    43.85
+   ],
+   "data": "2026-12-14",
+   "rutes": {
+    "parts": [
+     {
+      "url": "https://github.com/Xorigu3r/xoriguer-radars/releases/download/rutes/es-espanya.tar.0",
+      "bytes": 1100000000
+     },
+     {
+      "url": "https://github.com/Xorigu3r/xoriguer-radars/releases/download/rutes/es-espanya.tar.1",
+      "bytes": 1095906560
+     }
+    ],
+    "bytes": 2195906560
+   },
+   "cerca": {
+    "url": "https://github.com/Xorigu3r/xoriguer-radars/releases/download/rutes/es-espanya.cerca.tsv",
+    "bytes": 206254531
+   }
+  }
+ ]
+}

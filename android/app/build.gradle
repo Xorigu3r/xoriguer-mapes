@@ -1,0 +1,92 @@
+apply plugin: 'com.android.application'
+
+android {
+    ndkVersion "29.0.14206865"   // perquè Gradle tregui els símbols de depuració de les .so (Valhalla: 133 MB → molt menys)
+    namespace = "cat.xoriguer.mapes"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "cat.xoriguer.mapes"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 27
+        versionName "0.8.0"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // Vosk porta biblioteques natives per a 4 arquitectures: només les dels mòbils
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // Clau de signatura (fora del repo; XoriguerAPKs/plantilla/llancament.py): la de les APK de depuració d'abans
+    def propsXoriguer = new File(System.getProperty("user.home"), "android-tools/claus/depuracio.properties")
+    signingConfigs {
+        xoriguer {
+            if (propsXoriguer.exists()) {
+                def p = new Properties()
+                propsXoriguer.withInputStream { p.load(it) }
+                storeFile file(p['storeFile'])
+                storePassword p['storePassword']
+                keyAlias p['keyAlias']
+                keyPassword p['keyPassword']
+            }
+        }
+    }
+    packaging {
+        jniLibs {
+            // sherpa-onnx: només cal la biblioteca JNI i onnxruntime (no les API de C i C++)
+            excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so']
+            // biblioteques comprimides dins l'APK (es descomprimeixen en instal·lar): l'APK es baixa més ràpid
+            useLegacyPackaging = true
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig propsXoriguer.exists() ? signingConfigs.xoriguer : signingConfigs.debug
+            debuggable false
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // Veus naturals sense connexió: sherpa-onnx 1.13.8 (Apache-2.0; porta espeak-ng, GPL-3.0) i descomprimir les veus (.tar.bz2)
+    implementation "com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.8"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.21"
+    implementation "org.apache.commons:commons-compress:1.27.1"
+    // Android Auto (plantilles de navegació)
+    implementation "androidx.car.app:app:1.4.0"
+    // «Ei Xoriguer»: reconeixement de la paraula sense internet (Vosk)
+    implementation "com.alphacephei:vosk-android:0.3.47@aar"
+    // Rutes sense connexió: Valhalla dins el mòbil (MIT)
+    implementation "io.github.rallista:valhalla-mobile:0.6.6"
+    implementation "net.java.dev.jna:jna:5.13.0@aar"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}
