@@ -5,12 +5,17 @@ import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.media.ToneGenerator;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -28,7 +33,6 @@ import com.getcapacitor.annotation.PermissionCallback;
 import org.json.JSONObject;
 import org.vosk.Model;
 import org.vosk.Recognizer;
-import org.vosk.android.SpeechService;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -36,36 +40,79 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.regex.Pattern;
 
 /**
- * «Ei Xavi»: mentre es navega, Vosk (sense internet, model català petit limitat a la frase) escolta la paraula.
- * Quan la sent, fa un bip, abaixa la música i el reconeixement de veu del mòbil (Google, 6 idiomes) escolta l'ordre.
+ * «Ei Xavi»: mentre es navega, el micròfon és obert (fil propi, 16 kHz) i Vosk (sense internet, model català petit
+ * limitat a unes poques frases) busca la paraula.
+ *
+ * Com es fa perquè reaccioni de seguida i no perdi l'ordre (revisat el 16/12/2026 amb mesures a l'ordinador):
+ *  - Es mira el resultat parcial mentre parles: reacciona ~0,2 s després de «Xavi». Abans s'esperava el silenci final
+ *    (1 s o més) i amb ràdio de fons sovint no arribava mai.
+ *  - Cal la salutació («ei/hey/hola/ep/oye xavi») o «xavi» dit tot sol. Paraules esquer («javier», «xavier»...) a la
+ *    gramàtica perquè els noms semblants no el despertin. Mentre parla la veu de l'app (o una nota de veu) no escolta.
+ *  - Es guarden els últims 6 s d'àudio: l'ordre comença just després de «Xavi», també si es diu tot seguit
+ *    («Ei Xavi, porta'm a casa»). Google rep aquest àudio per un tub (Android 13+, EXTRA_AUDIO_SOURCE); si no ho admet,
+ *    obre el micròfon com abans. En català i sense connexió (o si Google no té el català), l'ordre la fa Vosk amb tot
+ *    el vocabulari, amb el mateix àudio guardat.
  * Esdeveniments: «paraula» (l'ha sentit), «ordre» {text} (el que s'ha dit; buit si res), «estat» {escoltant}.
- * Només amb l'app a la vista (Android no deixa el micròfon obert en segon pla sense un servei de micròfon).
  */
 @CapacitorPlugin(name = "Escolta", permissions = { @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "micro") })
 public class EscoltaPlugin extends Plugin {
     private static final String TAG = "XMEscolta";
-    // «Ei Xavi» (i, per als qui ja s'hi havien acostumat, «Ei Xoriguer»)
-    private static final String GRAMATICA = "[\"ei xavi\", \"hey xavi\", \"oye xavi\", \"hola xavi\", \"ep xavi\", \"xavi\", "
-        + "\"ei xoriguer\", \"hey xoriguer\", \"oye xoriguer\", \"hola xoriguer\", \"ep xoriguer\", \"xoriguer\", \"[unk]\"]";
+    private static final int SR = 16000, TROS = SR / 10;          // 0,1 s per tros
+    private static final int MEMORIA = SR * 6;                    // 6 s guardats
+    private static final String GRAMATICA;
+    static {
+        StringBuilder g = new StringBuilder("[");
+        for (String s : new String[] { "ei", "hey", "hola", "ep", "oye" })
+            g.append("\"").append(s).append(" xavi\", \"").append(s).append(" xoriguer\", ");
+        g.append("\"xavi\", \"xoriguer\", ");
+        // Esquers: paraules semblants perquè el reconeixedor no les converteixi en «xavi»
+        for (String e : new String[] { "javier", "xavier", "javi", "savi", "saber", "havia", "avui", "salvi", "jaume", "navarro",
+                "arribat", "sortida", "carrer", "missatge", "a la dreta", "metres", "gira", "agafa" })
+            g.append("\"").append(e).append("\", ");
+        GRAMATICA = g.append("\"[unk]\"]").toString();
+    }
+    private static final Pattern DESPERTA = Pattern.compile("\\b(ei|hey|hola|ep|oye) (xavi|xoriguer)\\b");
+    private static final Pattern TREU_PARAULA = Pattern.compile("^\\s*((ei|hey|hola|ep|oye|hei)[\\s,.]+)?(xavi|xabi|chavi|xoriguer)\\b[\\s,.!]*", Pattern.CASE_INSENSITIVE);
+
+    /** Mentre parla la veu de l'app (o sona una nota de veu) no s'escolta «Xavi»: la veu no l'ha de despertar. */
+    private static volatile long veuFins = 0;
+    static void veuParla(boolean on) { veuFins = SystemClock.elapsedRealtime() + (on ? 30000 : 500); }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService fil = Executors.newSingleThreadExecutor();
     private Model model;
-    private SpeechService vosk;
     private SpeechRecognizer google;
-    private SpeechService voskOrdre;          // l'ordre en català sense internet
     private boolean googleCaKo = false;       // Google no té el català (sense connexió): ordre amb Vosk
-    private boolean actiu = false;       // la web vol que escolti
-    private boolean enPausa = false;     // l'app no és a la vista
-    private boolean ordre = false;       // escoltant una ordre (Google)
+    private boolean actiu = false;            // la web vol que escolti
+    private boolean enPausa = false;          // l'app no és a la vista (i no hi ha servei de micròfon)
+    private boolean ordre = false;            // escoltant una ordre
     private String idioma = "ca";
     private String titol = "Ei Xavi";
     private boolean pantallaApagada = true;   // seguir escoltant amb la pantalla apagada (servei de micròfon)
     private AudioManager am;
     private Object focus;
+    private long tSentit;                     // per mesurar (ms, elapsedRealtime)
+
+    // ---- captura: el fil de captura és l'únic que toca l'anell i els reconeixedors de Vosk
+    private static final int M_PARAULA = 0, M_VOSK = 1, M_TUB = 2, M_RES = 3;
+    private Thread captura;
+    private volatile boolean capturant = false;
+    private volatile int mode = M_PARAULA;
+    private final ConcurrentLinkedQueue<Runnable> perCaptura = new ConcurrentLinkedQueue<>();
+    private final short[] anell = new short[MEMORIA];
+    private long mostres = 0;                 // mostres llegides des que s'ha obert el micròfon
+    private Recognizer rParaula, rOrdre;
+    private boolean veuAbans = false;
+    // tub cap a Google (Android 13+)
+    private volatile LinkedBlockingQueue<byte[]> tubCua;
+    private boolean googleParla = false;
 
     @Override
     public void load() { am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE); }
@@ -93,7 +140,7 @@ public class EscoltaPlugin extends Plugin {
         fil.execute(() -> {
             try {
                 if (model == null) model = new Model(preparaModel());
-                main.post(() -> { escoltaParaula(); call.resolve(); });
+                main.post(() -> { obreMicro(); call.resolve(); });
             } catch (Exception e) {
                 Log.e(TAG, "model", e);
                 actiu = false;
@@ -106,22 +153,22 @@ public class EscoltaPlugin extends Plugin {
     public void atura(PluginCall call) {
         actiu = false;
         ServeiEscolta.atura(getContext());
-        main.post(() -> { paraVosk(); paraGoogle(); paraVoskOrdre(); deixaFocus(); estat(); call.resolve(); });
+        main.post(() -> { ordre = false; tancaMicro(); paraGoogle(); deixaFocus(); estat(); call.resolve(); });
     }
 
-    /** escoltaOrdre(): com si s'hagués dit «Ei Xavi» (per provar-ho o des d'un botó). */
+    /** escoltaOrdre(): com si s'hagués dit «Ei Xavi» (per provar-ho, des d'un botó o per respondre un missatge). */
     @PluginMethod
     public void escoltaOrdre(PluginCall call) {
         idioma = call.getString("idioma", idioma);
         if (getPermissionState("micro") != PermissionState.GRANTED) { requestPermissionForAlias("micro", call, "permisOrdre"); return; }
-        main.post(this::sentit);
+        main.post(() -> sentit(-1));
         call.resolve();
     }
 
     @PermissionCallback
     private void permisOrdre(PluginCall call) {
         if (getPermissionState("micro") != PermissionState.GRANTED) { call.reject("sense-permis"); return; }
-        main.post(this::sentit);
+        main.post(() -> sentit(-1));
         call.resolve();
     }
 
@@ -146,26 +193,25 @@ public class EscoltaPlugin extends Plugin {
     protected void handleOnPause() {
         if (pantallaApagada && actiu) return;   // el servei de micròfon ho permet: continua escoltant
         enPausa = true;
-        main.post(() -> { paraVosk(); if (ordre) { paraGoogle(); paraVoskOrdre(); ordre = false; } deixaFocus(); });
+        main.post(() -> { ordre = false; tancaMicro(); paraGoogle(); deixaFocus(); estat(); });
     }
 
     @Override
     protected void handleOnResume() {
         enPausa = false;
-        main.post(() -> { if (actiu && !ordre) escoltaParaula(); });
+        main.post(() -> { if (actiu && !ordre) obreMicro(); });
     }
 
     @Override
     protected void handleOnDestroy() {
         actiu = false;
         ServeiEscolta.atura(getContext());
-        paraVosk();
+        tancaMicro();
         paraGoogle();
-        if (model != null) { model.close(); model = null; }
         fil.shutdownNow();
     }
 
-    // ------------------------------------------------------------------ Vosk: la paraula
+    // ------------------------------------------------------------------ model
 
     /** Copia el model d'assets/vosk-ca a la memòria interna (un sol cop per versió). */
     private String preparaModel() throws IOException {
@@ -208,52 +254,202 @@ public class EscoltaPlugin extends Plugin {
         }
     }
 
-    private void escoltaParaula() {
-        if (!actiu || enPausa || ordre || model == null || vosk != null) { estat(); return; }
-        try {
-            Recognizer r = new Recognizer(model, 16000.0f, GRAMATICA);
-            vosk = new SpeechService(r, 16000.0f);
-            vosk.startListening(new org.vosk.android.RecognitionListener() {
-                @Override public void onPartialResult(String h) {}
-                @Override public void onResult(String h) { if (diuXoriguer(h)) main.post(EscoltaPlugin.this::sentit); }
-                @Override public void onFinalResult(String h) { if (diuXoriguer(h)) main.post(EscoltaPlugin.this::sentit); }
-                @Override public void onError(Exception e) { Log.e(TAG, "vosk", e); main.post(() -> { paraVosk(); main.postDelayed(EscoltaPlugin.this::escoltaParaula, 2000); }); }
-                @Override public void onTimeout() {}
-            });
-        } catch (Exception e) {
-            Log.e(TAG, "vosk", e);
-            vosk = null;
-        }
+    // ------------------------------------------------------------------ micròfon
+
+    private void obreMicro() {
+        if (!actiu || enPausa || model == null || captura != null) { estat(); return; }
+        capturant = true;
+        if (!ordre) mode = M_PARAULA;
+        captura = new Thread(this::bucle, "XMEscolta");
+        captura.setPriority(Thread.MAX_PRIORITY);
+        captura.start();
         estat();
     }
 
-    /** «Xavi» és curt i surt dins altres paraules («Javier»): cal la salutació davant, o «Xavi» dit tot sol. */
-    private static boolean diuXoriguer(String json) {
+    private void tancaMicro() {
+        capturant = false;
+        Thread t = captura;
+        captura = null;
+        if (t != null && t != Thread.currentThread()) { try { t.join(1500); } catch (InterruptedException ignored) {} }
+        estat();
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void bucle() {
+        AudioRecord rec = null;
         try {
-            String t = new JSONObject(json).optString("text").trim();
-            if (t.contains("xoriguer")) return true;
-            if (t.equals("xavi")) return true;
-            for (String s : new String[] { "ei xavi", "hey xavi", "oye xavi", "hola xavi", "ep xavi" }) if (t.contains(s)) return true;
-            return false;
-        } catch (Exception e) { return false; }
+            boolean ambMusica = am.isMusicActive();
+            rec = obreRec(ambMusica);
+            int lectures = 0, canvis = 0;
+            mostres = 0;
+            rParaula = new Recognizer(model, SR, GRAMATICA);
+            rParaula.setWords(true);   // confiança de cada paraula, per confirmar «Xavi»
+            confirma = -1;
+            short[] b = new short[TROS];
+            Log.i(TAG, "escoltant «Ei Xavi»");
+            while (capturant) {
+                Runnable r;
+                while ((r = perCaptura.poll()) != null) r.run();
+                // Cada 2 s: si ara sona música (o ja no), canvia de micròfon (amb o sense cancel·lació d'eco)
+                // (canvia només si fa 6 s seguits que és així: la veu de Mapes també compta com a «música»)
+                if (++lectures % (SR * 2 / TROS) == 0 && mode == M_PARAULA) {
+                    canvis = (am.isMusicActive() != ambMusica && SystemClock.elapsedRealtime() > veuFins + 1500) ? canvis + 1 : 0;
+                }
+                if (canvis >= 3) {
+                    canvis = 0;
+                    ambMusica = !ambMusica;
+                    try { rec.stop(); } catch (Exception ignored) {}
+                    rec.release(); rec = null;
+                    rec = obreRec(ambMusica);
+                    rParaula.reset(); confirma = -1;
+                }
+                int n = rec.read(b, 0, TROS);
+                if (n <= 0) { if (n < 0) throw new IllegalStateException("lectura " + n); continue; }
+                guarda(b, n);
+                switch (mode) {
+                    case M_PARAULA: busca(b, n); break;
+                    case M_VOSK: ordreVosk(b, n); break;
+                    case M_TUB: tub(b, n); break;
+                    default: break;
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "micròfon", e);
+            main.post(() -> { captura = null; if (actiu && !ordre) main.postDelayed(this::obreMicro, 2000); estat(); });
+        } finally {
+            if (rec != null) { try { rec.stop(); } catch (Exception ignored) {} rec.release(); }
+            if (aec != null) { try { ((android.media.audiofx.AcousticEchoCanceler) aec).release(); } catch (Exception ignored) {} aec = null; }
+            if (rParaula != null) { rParaula.close(); rParaula = null; }
+            if (rOrdre != null) { rOrdre.close(); rOrdre = null; }
+            perCaptura.clear();
+            tancaTub();
+        }
     }
 
-    private void paraVosk() {
-        if (vosk != null) { try { vosk.stop(); vosk.shutdown(); } catch (Exception ignored) {} vosk = null; }
+    private Object aec;   // AcousticEchoCanceler (si el mòbil en té)
+
+    /**
+     * El micròfon per a «Ei Xavi». Amb música sonant, la font de «comunicació» porta la cancel·lació d'eco del mòbil:
+     * resta del micròfon el que surt pels altaveus i «Xavi» se sent per sobre de la música. Sense música, la de reconeixement
+     * de veu, que no retoca el so.
+     */
+    @SuppressWarnings("MissingPermission")
+    private AudioRecord obreRec(boolean ambMusica) {
+        int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        int font = ambMusica ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION;
+        AudioRecord rec = new AudioRecord(font, SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, Math.max(min, SR * 2));
+        if (rec.getState() != AudioRecord.STATE_INITIALIZED) throw new IllegalStateException("micròfon");
+        if (aec != null) { try { ((android.media.audiofx.AcousticEchoCanceler) aec).release(); } catch (Exception ignored) {} aec = null; }
+        boolean eco = false;
+        if (ambMusica && android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+            try {
+                android.media.audiofx.AcousticEchoCanceler c = android.media.audiofx.AcousticEchoCanceler.create(rec.getAudioSessionId());
+                if (c != null) { c.setEnabled(true); aec = c; eco = c.getEnabled(); }
+            } catch (Exception ignored) {}
+        }
+        rec.startRecording();
+        Log.i(TAG, "micròfon: " + (ambMusica ? "amb música, font de comunicació" + (eco ? " i cancel·lació d'eco" : " (sense cancel·lació d'eco)") : "normal"));
+        return rec;
     }
 
-    // ------------------------------------------------------------------ Google: l'ordre
+    private void guarda(short[] b, int n) {
+        for (int i = 0; i < n; i++) anell[(int) ((mostres + i) % MEMORIA)] = b[i];
+        mostres += n;
+    }
 
-    /** Ha sentit «Ei Xavi»: atura Vosk (deixa el micròfon), bip, abaixa la música i escolta l'ordre. */
-    private void sentit() {
-        if (ordre || enPausa) return;
-        paraVosk();
+    /** L'àudio guardat des de la mostra «des» fins ara (com a molt 6 s; res si des és més endavant). */
+    private short[] desDe(long des) {
+        des = Math.max(des, mostres - MEMORIA + TROS);
+        int n = (int) Math.max(0, mostres - des);
+        short[] r = new short[n];
+        for (int i = 0; i < n; i++) r[i] = anell[(int) ((des + i) % MEMORIA)];
+        return r;
+    }
+
+    // ------------------------------------------------------------------ la paraula
+
+    /* Confirmació: el resultat parcial («ei xavi») arriba de seguida però, amb música, es dispara sovint sol (a les proves,
+       18 vegades en 26 minuts de cançons). Quan apareix, s'escolta mig segon més i es demana el resultat final, que porta la
+       confiança de cada paraula: només val si «Xavi» té 0,7 o més. Amb música: 0 falsos en 26 minuts. */
+    private static final float CONF_MIN = 0.7f;
+    private static final int ESPERA_CONF = SR / 2;   // 0,5 s
+    private long confirma = -1;                      // mostra on toca decidir (-1: cap candidat)
+    private long desCandidat = 0;
+    private String textCandidat = "";
+
+    private void busca(short[] b, int n) {
+        if (SystemClock.elapsedRealtime() < veuFins) { veuAbans = true; confirma = -1; return; }   // parla l'app: no escolta
+        if (veuAbans) { veuAbans = false; rParaula.reset(); }                      // comença net
+        boolean fi = rParaula.acceptWaveForm(b, n);
+        if (confirma >= 0) {
+            if (!fi && mostres < confirma) return;
+            String res = fi ? rParaula.getResult() : rParaula.getFinalResult();
+            float c = confianca(res);
+            confirma = -1;
+            if (c < CONF_MIN) { Log.i(TAG, "descartat «" + textCandidat + "» (confiança " + c + ")"); rParaula.reset(); return; }
+            dispara(textCandidat + " · " + c, desCandidat);
+            return;
+        }
+        String json = fi ? rParaula.getResult() : rParaula.getPartialResult();
+        String text = camp(json, fi ? "text" : "partial").replace("[unk]", " ").replaceAll("\\s+", " ").trim();
+        boolean ara = DESPERTA.matcher(text).find() || (fi && (text.equals("xavi") || text.equals("xoriguer")));
+        if (!ara) return;
+        if (fi) {   // ja és un resultat final: porta la confiança
+            float c = confianca(json);
+            if (c < CONF_MIN) { Log.i(TAG, "descartat «" + text + "» (confiança " + c + ")"); return; }
+            dispara(text + " · " + c, mostres - TROS);
+            return;
+        }
+        textCandidat = text;
+        desCandidat = mostres - TROS;   // l'ordre comença just després de «Xavi» (un tros enrere, per si de cas)
+        confirma = mostres + ESPERA_CONF;
+    }
+
+    private void dispara(String text, long des) {
+        Log.i(TAG, "paraula: «" + text + "»");
+        rParaula.reset();
+        mode = M_RES;
+        main.post(() -> sentit(des));
+    }
+
+    /** La confiança més alta de «xavi» o «xoriguer» en un resultat final de Vosk (0 si no hi és). */
+    private static float confianca(String json) {
+        float c = 0;
+        try {
+            org.json.JSONArray a = new JSONObject(json).optJSONArray("result");
+            if (a != null) for (int i = 0; i < a.length(); i++) {
+                JSONObject w = a.getJSONObject(i);
+                String p = w.optString("word");
+                if (p.equals("xavi") || p.equals("xoriguer")) c = Math.max(c, (float) w.optDouble("conf", 0));
+            }
+        } catch (Exception ignored) { }
+        return c;
+    }
+
+    private static String camp(String json, String k) {
+        try { return new JSONObject(json).optString(k).trim(); } catch (Exception e) { return ""; }
+    }
+
+    // ------------------------------------------------------------------ l'ordre
+
+    /** Ha sentit «Ei Xavi» (des = mostra on comença l'ordre; -1 si ve d'un botó): bip, abaixa la música i escolta. */
+    private void sentit(long des) {
+        boolean micro = captura != null;
+        if (ordre || (enPausa && !(pantallaApagada && actiu))) {
+            if (micro) perCaptura.add(() -> { if (mode == M_RES) mode = M_PARAULA; });
+            return;
+        }
         ordre = true;
+        tSentit = SystemClock.elapsedRealtime();
         notifyListeners("paraula", new JSObject());
         estat();
         demanaFocus();
-        bip();
-        main.postDelayed(() -> { if (usaVosk()) escoltaOrdreVosk(); else escoltaGoogle(); }, 350);
+        long d = des >= 0 ? des : Long.MAX_VALUE;   // des d'un botó: a partir d'ara
+        if (micro && usaVosk()) { bip(); comencaVosk(d); return; }
+        // Amb el tub (Android 13+) Google rep l'àudio guardat: el bip pot sonar ja. Si Google ha d'obrir el micròfon
+        // (Android 12 o menys), tarda ~0,5 s a estar a punt: el bip sona quan ja escolta, perquè no es perdi el principi.
+        if (micro && Build.VERSION.SDK_INT >= 33) bip(); else bipQuanLlest = true;
+        escoltaGoogle(micro ? d : -1);
     }
 
     /** L'ordre en català la fa Vosk (sense internet) si no hi ha connexió o Google ha dit que no té el català. */
@@ -270,45 +466,49 @@ public class EscoltaPlugin extends Plugin {
         } catch (Exception e) { return true; }
     }
 
-    private Runnable tempsOrdre;
-    private void escoltaOrdreVosk() {
-        if (!ordre) return;
-        paraVoskOrdre();
-        try {
-            Recognizer r = new Recognizer(model, 16000.0f);   // sense gramàtica: tot el vocabulari català
-            voskOrdre = new SpeechService(r, 16000.0f);
-            voskOrdre.startListening(new org.vosk.android.RecognitionListener() {
-                @Override public void onPartialResult(String h) {}
-                @Override public void onResult(String h) { String t = text(h); if (!t.isEmpty()) main.post(() -> { paraVoskOrdre(); acabaOrdre(t, null); }); }
-                @Override public void onFinalResult(String h) { String t = text(h); if (!t.isEmpty()) main.post(() -> { paraVoskOrdre(); acabaOrdre(t, null); }); }
-                @Override public void onError(Exception e) { main.post(() -> { paraVoskOrdre(); acabaOrdre("", "vosk"); }); }
-                @Override public void onTimeout() {}
-            });
-            // Si en 7 s no ha dit res, plega
-            tempsOrdre = () -> { if (voskOrdre != null) { paraVoskOrdre(); acabaOrdre("", "silenci"); } };
-            main.postDelayed(tempsOrdre, 7000);
-        } catch (Exception e) {
-            Log.e(TAG, "vosk ordre", e);
-            acabaOrdre("", "vosk");
+    // ---- Vosk (català sense connexió)
+
+    private boolean bipQuanLlest = false;   // el bip espera que Google escolti
+    private long voskFi;              // quan plega si no diu res (elapsedRealtime)
+    private boolean voskParla = false;
+
+    private void comencaVosk(long des) {
+        Log.i(TAG, "ordre amb Vosk");
+        perCaptura.add(() -> {
+            if (rOrdre != null) rOrdre.close();
+            try { rOrdre = new Recognizer(model, SR); }   // sense gramàtica: tot el vocabulari català
+            catch (IOException e) { Log.e(TAG, "vosk ordre", e); rOrdre = null; mode = M_RES; acabaOrdre("", "vosk"); return; }
+            voskFi = SystemClock.elapsedRealtime() + 7000;
+            voskParla = false;
+            mode = M_VOSK;
+            short[] abans = desDe(des);
+            if (abans.length > 0) ordreVosk(abans, abans.length);
+        });
+    }
+
+    private void ordreVosk(short[] b, int n) {
+        if (rOrdre == null) return;
+        boolean fi = rOrdre.acceptWaveForm(b, n);
+        if (fi) {
+            String t = camp(rOrdre.getResult(), "text").replace("[unk]", "").trim();
+            if (!t.isEmpty()) { acabaVosk(t, null); return; }
+        } else if (!voskParla && !camp(rOrdre.getPartialResult(), "partial").replace("[unk]", "").trim().isEmpty()) {
+            voskParla = true;
+            voskFi = SystemClock.elapsedRealtime() + 8000;   // ja parla: deixa-li acabar la frase
+        }
+        if (SystemClock.elapsedRealtime() > voskFi) {
+            String t = camp(rOrdre.getFinalResult(), "text").replace("[unk]", "").trim();
+            acabaVosk(t, t.isEmpty() ? "silenci" : null);
         }
     }
 
-    private static String text(String json) {
-        try { return new JSONObject(json).optString("text").trim(); } catch (Exception e) { return ""; }
+    private void acabaVosk(String t, String error) {
+        mode = M_RES;
+        if (rOrdre != null) { rOrdre.close(); rOrdre = null; }
+        acabaOrdre(t, error);
     }
 
-    private void paraVoskOrdre() {
-        if (tempsOrdre != null) { main.removeCallbacks(tempsOrdre); tempsOrdre = null; }
-        if (voskOrdre != null) { try { voskOrdre.stop(); voskOrdre.shutdown(); } catch (Exception ignored) {} voskOrdre = null; }
-    }
-
-    private void bip() {
-        try {
-            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
-            tg.startTone(ToneGenerator.TONE_PROP_ACK, 180);
-            main.postDelayed(tg::release, 400);
-        } catch (RuntimeException ignored) {}
-    }
+    // ---- Google
 
     private static String etiqueta(String i) {
         switch (i) {
@@ -321,29 +521,52 @@ public class EscoltaPlugin extends Plugin {
         }
     }
 
-    private void escoltaGoogle() {
+    /** des >= 0: Google rep l'àudio guardat i el que va entrant per un tub (Android 13+); -1: obre el micròfon ell. */
+    private void escoltaGoogle(long des) {
         if (!ordre) return;
         if (!SpeechRecognizer.isRecognitionAvailable(getContext())) { acabaOrdre("", "sense-reconeixement"); return; }
         paraGoogle();
+        boolean ambTub = des >= 0 && captura != null && Build.VERSION.SDK_INT >= 33;
+        ParcelFileDescriptor llegir = null;
+        if (ambTub) {
+            try {
+                ParcelFileDescriptor[] p = ParcelFileDescriptor.createPipe();
+                llegir = p[0];
+                obreTub(p[1], des);
+            } catch (IOException e) { Log.e(TAG, "tub", e); ambTub = false; }
+        }
+        if (!ambTub && captura != null) tancaMicro();   // Google obrirà el micròfon: deixa'l lliure
+        final boolean tub = ambTub;
+        final ParcelFileDescriptor llegirF = llegir;
+        googleParla = false;
         google = SpeechRecognizer.createSpeechRecognizer(getContext());
         google.setRecognitionListener(new RecognitionListener() {
-            @Override public void onReadyForSpeech(Bundle b) {}
-            @Override public void onBeginningOfSpeech() {}
+            @Override public void onReadyForSpeech(Bundle b) { if (bipQuanLlest) { bipQuanLlest = false; bip(); } Log.i(TAG, "Google a punt en " + (SystemClock.elapsedRealtime() - tSentit) + " ms" + (tub ? " (tub)" : " (micròfon)")); }
+            @Override public void onBeginningOfSpeech() { googleParla = true; }
             @Override public void onRmsChanged(float v) {}
             @Override public void onBufferReceived(byte[] b) {}
             @Override public void onEndOfSpeech() {}
             @Override public void onPartialResults(Bundle b) {}
             @Override public void onEvent(int t, Bundle b) {}
             @Override public void onError(int e) {
-                // 12/13: idioma no disponible; 1/2: sense xarxa. En català, ho torna a escoltar Vosk (amb un altre bip).
+                Log.i(TAG, "Google error " + e + (tub ? " (tub)" : ""));
+                tancaTubDesDeMain(llegirF);
+                // 12/13: idioma no disponible; 1/2: sense xarxa. En català, ho fa Vosk amb el mateix àudio guardat.
                 if ("ca".equals(idioma) && model != null && (e == 12 || e == 13 || e == 1 || e == 2)) {
                     if (e == 12 || e == 13) googleCaKo = true;
-                    main.post(() -> { paraGoogle(); bip(); main.postDelayed(EscoltaPlugin.this::escoltaOrdreVosk, 300); });
-                    return;
+                    paraGoogle();
+                    if (captura != null) { comencaVosk(des >= 0 ? des : Long.MAX_VALUE); return; }
+                    if (actiu && !enPausa) {   // el micròfon era de Google: torna'l a obrir i escolta amb Vosk
+                        obreMicro();
+                        if (captura != null) { bipQuanLlest = false; bip(); comencaVosk(Long.MAX_VALUE); return; }
+                    }
                 }
+                // El tub no ha funcionat (aquest mòbil no l'admet): torna-ho a provar amb el micròfon
+                if (tub && !googleParla && (e == 5 || e == 3 || e == 11)) { paraGoogle(); tancaMicro(); escoltaGoogle(-1); return; }
                 acabaOrdre("", "error-" + e);
             }
             @Override public void onResults(Bundle b) {
+                tancaTubDesDeMain(llegirF);
                 ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
                 acabaOrdre(r != null && !r.isEmpty() ? r.get(0) : "", null);
             }
@@ -355,22 +578,85 @@ public class EscoltaPlugin extends Plugin {
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
         i.putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 1200);
-        try { google.startListening(i); } catch (Exception e) { acabaOrdre("", "error"); }
+        if (tub) {
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, llegir);
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SR);
+        }
+        try { google.startListening(i); } catch (Exception e) { Log.e(TAG, "google", e); acabaOrdre("", "error"); return; }
+        // Si al cap de 3 s el tub no el llegeix ningú (s'acumula), aquest mòbil no l'admet: micròfon
+        if (tub) main.postDelayed(() -> {
+            LinkedBlockingQueue<byte[]> c = tubCua;
+            if (ordre && google != null && mode == M_TUB && !googleParla && c != null && c.size() > 5) {
+                Log.i(TAG, "Google no llegeix el tub: faig servir el micròfon");
+                tancaTubDesDeMain(llegirF);
+                paraGoogle();
+                tancaMicro();
+                escoltaGoogle(-1);
+            }
+        }, 3000);
+    }
+
+    private void obreTub(ParcelFileDescriptor escriu, long des) {
+        final LinkedBlockingQueue<byte[]> cua = new LinkedBlockingQueue<>();
+        tubCua = cua;
+        new Thread(() -> {
+            try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(escriu)) {
+                while (true) {
+                    byte[] b = cua.take();
+                    if (b.length == 0) break;
+                    out.write(b);
+                }
+            } catch (Exception ignored) {}
+        }, "XMEscoltaTub").start();
+        perCaptura.add(() -> {
+            short[] abans = desDe(des);
+            if (abans.length > 0) cua.add(bytes(abans, abans.length));
+            mode = M_TUB;
+        });
+    }
+
+    private void tub(short[] b, int n) {
+        LinkedBlockingQueue<byte[]> c = tubCua;
+        if (c != null) c.add(bytes(b, n));
+    }
+
+    private static byte[] bytes(short[] s, int n) {
+        byte[] b = new byte[n * 2];
+        for (int i = 0; i < n; i++) { b[2 * i] = (byte) s[i]; b[2 * i + 1] = (byte) (s[i] >> 8); }
+        return b;
+    }
+
+    private void tancaTub() {
+        LinkedBlockingQueue<byte[]> c = tubCua;
+        tubCua = null;
+        if (c != null) { c.clear(); c.add(new byte[0]); }
+    }
+
+    private void tancaTubDesDeMain(ParcelFileDescriptor llegir) {
+        if (mode == M_TUB) mode = M_RES;
+        tancaTub();
+        if (llegir != null) { try { llegir.close(); } catch (IOException ignored) {} }
     }
 
     private void acabaOrdre(String text, String error) {
         main.post(() -> {
             if (!ordre) return;
             ordre = false;
+            bipQuanLlest = false;
             paraGoogle();
-            paraVoskOrdre();
             deixaFocus();
+            String t = text == null ? "" : TREU_PARAULA.matcher(text).replaceFirst("").trim();
+            Log.i(TAG, "ordre: «" + t + "»" + (error != null ? " (" + error + ")" : "") + " en " + (SystemClock.elapsedRealtime() - tSentit) + " ms");
             JSObject r = new JSObject();
-            r.put("text", text == null ? "" : text);
+            r.put("text", t);
             if (error != null) r.put("error", error);
             notifyListeners("ordre", r);
-            // Torna a escoltar la paraula (una mica després, que la resposta de veu no la desperti)
-            main.postDelayed(this::escoltaParaula, 1500);
+            // Torna a escoltar la paraula (la resposta de veu de l'app no el desperta)
+            if (captura != null) perCaptura.add(() -> { if (rParaula != null) rParaula.reset(); confirma = -1; mode = M_PARAULA; });
+            else main.postDelayed(this::obreMicro, 300);
+            estat();
         });
     }
 
@@ -378,16 +664,24 @@ public class EscoltaPlugin extends Plugin {
         if (google != null) { try { google.cancel(); google.destroy(); } catch (Exception ignored) {} google = null; }
     }
 
+    private void bip() {
+        try {
+            ToneGenerator tg = new ToneGenerator(AudioManager.STREAM_MUSIC, 90);
+            tg.startTone(ToneGenerator.TONE_PROP_ACK, 150);
+            main.postDelayed(tg::release, 400);
+        } catch (RuntimeException ignored) {}
+    }
+
     private void estat() {
         JSObject r = new JSObject();
-        r.put("escoltant", vosk != null);
+        r.put("escoltant", captura != null && !ordre);
         r.put("ordre", ordre);
         notifyListeners("estat", r);
     }
 
     private void demanaFocus() {
         if (Build.VERSION.SDK_INT >= 26) {
-            AudioFocusRequest r = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            AudioFocusRequest r = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()).build();
             am.requestAudioFocus(r);

@@ -235,6 +235,14 @@ prova('ordres de veu en 6 idiomes', () => {
     ['respon a la Marta', 'respon:marta'], ['respon', 'respon'], ['contesta al Joan', 'respon:joan'], ['responde a Pedro', 'respon:pedro'], ['reply to John', 'respon:john'],
     ['llegeix els missatges', 'missatges'], ['torna a llegir el missatge', 'missatges'], ['lee los mensajes', 'missatges'], ['read my messages', 'missatges'],
     ["escolta l'àudio", 'audio'], ['pon el audio', 'audio'], ['play the voice message', 'audio'], ['ecoute le message vocal', 'audio'], ['¿Dónde he aparcado?', 'aparcat'], ['where did I park', 'aparcat'], ['où est ma voiture', 'aparcat'], ['non aparkatu dut', 'aparcat'], ['onde aparquei', 'aparcat']];
+  // Dites amb naturalitat (desembre 2026)
+  const naturals = [['truca a la Maria', 'truca'], ['fes una trucada al Joan', 'truca'], ['fi de ruta', 'acaba'], ['para el gps', 'acaba'], ['pots posar música si us plau', 'musica'],
+    ['apaga la música', 'musica'], ['objecte a la carretera', 'informa'], ['carril tallat', 'informa'], ['hi ha un cotxe parat al voral', 'informa'], ['recalcula', 'recalcula'],
+    ['busca una altra ruta', 'recalcula'], ['busca un hotel', 'hotels'], ['busca una benzinera', 'parada'], ['ves a una benzinera', 'parada'], ['vull posar benzina', 'parada'],
+    ['tinc gana', 'parada'], ['fes callar la veu', 'silenci'], ['hi ha algun accident', 'queHiHa'], ['on puc aparcar', 'aparca'], ['evita els peatges', 'evita'],
+    ['porta m al carrer de la Música', 'desti:carrer de la musica'], ['vull anar a Sant Joan', 'desti:sant joan'], ['quita la música por favor', 'musica'], ['turn off the music', 'musica'], ['el primer', 'tria'], ['porta m al segon', 'tria'], ['no, una altra', 'tria'], ['the second one', 'tria'],
+    ['primer de maig', 'desti:primer de maig'], ['puja el volum', 'volum']];
+  for (const [t, esperat] of naturals) assert.equal(esperat.includes(':') ? o(t) : NAV.interpretaOrdre(t).accio, esperat, t);
   for (const [t, esperat] of casos) assert.equal(o(t), esperat, t);
   assert.equal(o('Bilbora eraman nazazu', 'eu'), 'desti:bilbo');
   assert.equal(o('Gasteizera joan nahi dut', 'eu'), 'desti:gasteiz');

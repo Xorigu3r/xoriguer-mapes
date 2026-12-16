@@ -132,6 +132,9 @@ body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; 
 .ref.blau { background: #1E5BC6; color: #fff; }
 .ref.vermell { background: #D3352B; color: #fff; }
 .ref.blanc { background: #fff; color: #1F2328; border-color: #5A5F66; }
+.ref.taronja { background: #F39200; color: #1F2328; }
+.ref.verd { background: #00873E; color: #fff; }
+.ref.groc { background: #FFD200; color: #1F2328; }
 .semafor { display: inline-flex; flex-direction: column; gap: 2px; background: #3A4144; border: 1.5px solid #9AA0A3; border-radius: 6px; padding: 3px 4px; }
 .semafor i { width: 8px; height: 8px; border-radius: 50%; }
 .semafor i:nth-child(1) { background: #FF453A; } .semafor i:nth-child(2) { background: #FFD60A; } .semafor i:nth-child(3) { background: #32D74B; }
@@ -239,10 +242,10 @@ body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; 
 }
 
 /* Marcadors del mapa: el cotxe (cercle blau amb fletxa blanca, com CarPlay), la sortida i la destinació */
-.cotxe { z-index: 3; width: 40px; height: 40px; border-radius: 50%; background: #037CF7; border: 3.5px solid #fff; display: grid; place-items: center; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
-.cotxe svg { width: 22px; height: 22px; }
-.cotxe.quiet { width: 24px; height: 24px; border-width: 3px; }
-.cotxe.quiet svg { display: none; }
+.cotxe { z-index: 3; width: 38px; height: 62px; display: grid; place-items: center; filter: drop-shadow(0 2px 3px rgba(0,0,0,.45)); }
+.cotxe svg { width: 38px; height: 62px; }
+.cotxe.quiet { width: 30px; height: 49px; }
+.cotxe.quiet svg { width: 30px; height: 49px; }
 .bombolla { background: #3A8DEE; color: #fff; font-weight: 600; font-size: 19px; padding: 6px 13px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,40,90,.3); white-space: nowrap; font-family: var(--text); }
 .bombolla::after { content: ''; position: absolute; left: 50%; bottom: -7px; margin-left: -7px; border: 7px solid transparent; border-bottom: 0; border-top-color: #3A8DEE; }
 .desti { width: 34px; height: 34px; border-radius: 50%; background: #FF3B30; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.35); display: grid; place-items: center; }
@@ -371,9 +374,15 @@ body.parades-on .nav-esq { visibility: hidden; }
 .hora-txt:empty { display: none; }
 /* Límit passat: el senyal parpelleja */
 .limit.passat { animation: batec .8s infinite; }
+/* Senyal de mal temps (boira, gel, neu…): la mateixa mida que el límit de velocitat, a sobre seu */
+.senyal-meteo { position: relative; width: 66px; height: 66px; display: grid; place-items: center; filter: drop-shadow(0 2px 6px rgba(0,0,0,.35)); }
+.senyal-meteo > svg { position: absolute; inset: 2px 0 6px; width: 66px; height: 58px; }
+.senyal-meteo .ic { position: relative; display: grid; margin-top: 8px; }
+.senyal-meteo .ic svg { width: 30px; height: 30px; }
+.senyal-meteo .nom { display: none; }
 
 /* Android Auto: només el mapa (les targetes les dibuixa la plantilla del cotxe) */
-body.cotxe .cerca-caixa, body.cotxe #previsio, body.cotxe .nav-esq, body.cotxe .nav-dreta > :not(#limit):not(.espai), body.cotxe #toast,
+body.cotxe .cerca-caixa, body.cotxe #previsio, body.cotxe .nav-esq, body.cotxe .nav-dreta > :not(#limit):not(#senyal-meteo):not(.espai), body.cotxe #toast,
 body.cotxe #ajustos, body.cotxe #parades, body.cotxe .rodo, body.cotxe #b-centra, body.cotxe .via-actual { display: none !important; }
 body.cotxe .maplibregl-ctrl-attrib { transform: scale(.75); transform-origin: bottom right; opacity: .8; }
 .nota { margin: -4px 0 10px; font-size: .85rem; color: #FFB067; }

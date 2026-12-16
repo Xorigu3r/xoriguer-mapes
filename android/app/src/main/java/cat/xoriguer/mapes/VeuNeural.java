@@ -49,13 +49,67 @@ public class VeuNeural extends Plugin {
         MODELS.put("es", "es_ES-davefx-medium");
         MODELS.put("fr", "fr_FR-siwis-medium");
         MODELS.put("en", "en_GB-cori-medium");
+        // La segona veu de cada idioma (home o dona): «ca-h» Pau, «es-d» la dona de sharvard, «fr-h» Tom, «en-h» home del nord d'Anglaterra
+        MODELS.put("ca-h", "ca_ES-upc_pau-x_low");
+        MODELS.put("es-d", "es_ES-sharvard-medium");
+        MODELS.put("fr-h", "fr_FR-tom-medium");
+        MODELS.put("en-h", "en_GB-northern_english_male-medium");
+    }
+    /** Models amb més d'una veu: quin parlant (sharvard: 0 home, 1 dona). */
+    static final Map<String, Integer> SID = new LinkedHashMap<>();
+    static { SID.put("es-d", 1); }
+    static int sid(String id) { Integer v = SID.get(id); return v == null ? 0 : v; }
+    static String llengua(String id) { return id == null ? "" : id.split("-")[0]; }
+
+    /** Desa quina veu fa servir Mapes per a cada idioma (el motor de veu per a les altres apps tria la mateixa). */
+    static void recorda(Context c, String id) {
+        if (id == null || !MODELS.containsKey(id)) return;
+        c.getSharedPreferences("xm_veus", Context.MODE_PRIVATE).edit().putString(llengua(id), id).apply();
+    }
+    /** La veu instal·lada per a l'idioma: la que fa servir Mapes i, si no, qualsevol de les baixades. */
+    static String perIdioma(Context c, String llengua) {
+        if (llengua == null) return null;
+        String t = c.getSharedPreferences("xm_veus", Context.MODE_PRIVATE).getString(llengua, llengua);
+        if (instalada(c, t)) return t;
+        for (String id : MODELS.keySet()) if (llengua.equals(llengua(id)) && instalada(c, id)) return id;
+        return null;
     }
 
     private static OfflineTts tts;
     private static String ttsIdioma;
     private static AudioTrack pista;
     private static final Object lock = new Object();
+    /** Una sola síntesi alhora (la navegació de Mapes i el motor de veu per a les altres apps fan servir el mateix model). */
+    static final Object GENERA = new Object();
+    private static android.media.audiofx.LoudnessEnhancer veuForta;
     private static final ExecutorService fil = Executors.newSingleThreadExecutor();
+    /** Frases ja fetes (el gir que ve es prepara abans d'arribar-hi): sonen a l'instant. */
+    private static final java.util.LinkedHashMap<String, float[]> cau = new java.util.LinkedHashMap<String, float[]>(16, 0.75f, true) {
+        @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, float[]> e) { return size() > 12; }
+    };
+    private static String clau(String idioma, float ritme, String text) { return idioma + "|" + Math.round(ritme * 100) + "|" + text.trim(); }
+    private static float[] deLaCau(String k) { synchronized (cau) { return cau.get(k); } }
+
+    /** Prepara una frase en segon pla perquè després soni sense esperar. */
+    static void precarrega(Context c, String idioma, String text, float ritme) {
+        if (text == null || text.trim().isEmpty() || !instalada(c, idioma)) return;
+        final String k = clau(idioma, ritme, text);
+        if (deLaCau(k) != null) return;
+        fil.execute(() -> {
+            if (deLaCau(k) != null) return;
+            try {
+                OfflineTts m = motor(c, idioma);
+                final java.util.ArrayList<float[]> trossos = new java.util.ArrayList<>();
+                synchronized (GENERA) { m.generateWithCallback(text, sid(idioma), ritme, new Frase() {
+                    @Override public Integer invoke(float[] mostres) { trossos.add(mostres.clone()); return 1; }
+                }); }
+                int n = 0; for (float[] f : trossos) n += f.length;
+                float[] tot = new float[n]; int o = 0;
+                for (float[] f : trossos) { System.arraycopy(f, 0, tot, o, f.length); o += f.length; }
+                if (n > 0) synchronized (cau) { cau.put(k, tot); }
+            } catch (Throwable e) { Log.w(TAG, "no he pogut preparar la frase", e); }
+        });
+    }
     private static volatile int gen = 0;
     private final ExecutorService baixades = Executors.newSingleThreadExecutor();
     private volatile boolean atura = false;
@@ -71,7 +125,7 @@ public class VeuNeural extends Plugin {
     }
 
     /** Carrega el model (uns 1-2 s el primer cop; després queda a la memòria). */
-    private static OfflineTts motor(Context c, String idioma) {
+    static OfflineTts motor(Context c, String idioma) {
         synchronized (lock) {
             if (tts != null && idioma.equals(ttsIdioma)) return tts;
             if (tts != null) { tts.release(); tts = null; ttsIdioma = null; }
@@ -100,6 +154,7 @@ public class VeuNeural extends Plugin {
     static void parla(Context c, String idioma, String text, float ritme, AudioAttributes atr, Callback fet) {
         final int g = ++gen;
         aturaPista();
+        recorda(c, idioma);
         fil.execute(() -> {
             boolean sonat = false;
             AudioTrack t = null;
@@ -120,8 +175,18 @@ public class VeuNeural extends Plugin {
                 synchronized (lock) { pista = t; }
                 final long[] escrit = {0};
                 final boolean[] primer = {true};
+                // Veu més forta que la música abaixada (+7 dB)
+                try { veuForta = new android.media.audiofx.LoudnessEnhancer(t.getAudioSessionId()); veuForta.setTargetGain(700); veuForta.setEnabled(true); } catch (Throwable ignored) { veuForta = null; }
+                final String k = clau(idioma, ritme, text);
+                float[] fet0 = deLaCau(k);
+                if (fet0 != null) {
+                    Log.i(TAG, "frase ja preparada: sona a l'instant");
+                    pt.play();
+                    pt.write(fet0, 0, fet0.length, AudioTrack.WRITE_BLOCKING);
+                    escrit[0] = fet0.length;
+                } else
                 // El codi natiu busca exactament invoke(float[]) → Integer: cal una classe, no una lambda
-                m.generateWithCallback(text, 0, ritme, new Frase() {
+                synchronized (GENERA) { m.generateWithCallback(text, sid(idioma), ritme, new Frase() {
                     @Override public Integer invoke(float[] mostres) {
                         if (g != gen) return 0;
                         if (primer[0]) { primer[0] = false; Log.i(TAG, "primera frase en " + (System.currentTimeMillis() - t0) + " ms"); pt.play(); }
@@ -129,7 +194,7 @@ public class VeuNeural extends Plugin {
                         escrit[0] += mostres.length;
                         return 1;
                     }
-                });
+                }); }
                 if (g != gen || escrit[0] == 0) { if (escrit[0] == 0 && g == gen) fet.acabat(false); return; }
                 sonat = true;
                 // Espera que s'acabi de sentir (i un bocí de silenci perquè el Bluetooth no talli l'última síl·laba)
@@ -139,9 +204,12 @@ public class VeuNeural extends Plugin {
             } catch (Throwable e) {
                 Log.w(TAG, "no he pogut parlar", e);
             } finally {
+                // Si ja havia sonat alguna cosa i després falla, no es diu tot de nou amb la veu del mòbil (sonava repetit)
+                if (t != null && t.getPlaybackHeadPosition() > 0) sonat = true;
                 if (t != null) {
                     synchronized (lock) { if (pista == t) pista = null; }
                     try { t.stop(); } catch (IllegalStateException ignored) {}
+                    if (veuForta != null) { try { veuForta.release(); } catch (Throwable ignored) {} veuForta = null; }
                     t.release();
                 }
             }
@@ -152,6 +220,7 @@ public class VeuNeural extends Plugin {
     /** Carrega el model abans de fer-lo servir (en començar la ruta), perquè el primer avís no s'esperi. */
     static void prepara(Context c, String idioma) {
         if (!instalada(c, idioma)) return;
+        recorda(c, idioma);
         fil.execute(() -> { try { motor(c, idioma); } catch (Throwable e) { Log.w(TAG, "prepara", e); } });
     }
 
@@ -171,6 +240,18 @@ public class VeuNeural extends Plugin {
     // ------------------------------------------------------------------ connector
 
     /** estat() → { ca: {instal·lada, mb}, es: …, fr: …, en: … } */
+    /** precarrega({ idioma, textos: [..], ritme }): deixa fetes les frases que vindran (el proper gir). */
+    @PluginMethod
+    public void precarrega(PluginCall call) {
+        String idioma = call.getString("idioma", "");
+        float ritme = Math.max(0.5f, Math.min(2f, call.getFloat("ritme", 1f)));
+        try {
+            com.getcapacitor.JSArray a = call.getArray("textos");
+            if (a != null) for (int j = 0; j < a.length(); j++) precarrega(getContext(), idioma, a.getString(j), ritme);
+        } catch (Exception ignored) { }
+        call.resolve();
+    }
+
     @PluginMethod
     public void estat(PluginCall call) {
         JSObject r = new JSObject();

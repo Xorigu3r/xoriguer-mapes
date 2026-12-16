@@ -198,6 +198,7 @@ public class VeuRadarPlugin extends Plugin {
             if (tts != null) tts.stop();
             VeuNeural.calla();
             allibera();
+            EscoltaPlugin.veuParla(false);
             call.resolve();
         });
     }
@@ -220,8 +221,11 @@ public class VeuRadarPlugin extends Plugin {
         // trucada del mòbil, que sol estar baix (i és independent del de la música).
         final boolean volumMax = !Boolean.FALSE.equals(call.getBoolean("volumMax", true));
 
-        if ("auto".equals(sortida)) sortida = hiHaBluetoothVeu() ? "trucada" : "altaveu";
+        // Automàtic: si el mòbil fa sonar música pel Bluetooth del cotxe, la veu va com la música i la música s'abaixa
+        // (no es talla ni cal obrir la «trucada», que tarda). Si no sona res del mòbil (ràdio del cotxe), com una trucada.
+        if ("auto".equals(sortida)) sortida = triaAuto();
         final String ruta = sortida;
+        android.util.Log.i("XMVeu", "avís (" + ruta + "): " + text);   // per poder revisar després què ha dit i quan
 
         main.post(() -> {
             // Un avís nou talla l'anterior.
@@ -231,6 +235,7 @@ public class VeuRadarPlugin extends Plugin {
             triaIdioma(idiomaApp, veuApp);
             final int gen = ++generacio;
             rutaActiva = ruta;
+            EscoltaPlugin.veuParla(true);   // «Ei Xavi» no escolta la veu de l'app
             tts.setSpeechRate(ritme);
             if (vibra) vibra(xiulets >= 3);
             demanaFocus(ruta);
@@ -239,7 +244,7 @@ public class VeuRadarPlugin extends Plugin {
                 if (gen != generacio) return;
                 // Amb el Bluetooth com a trucada, el volum es puja quan l'enllaç ja és obert
                 // (llavors el volum de trucada és el del cotxe).
-                if (volumMax) pujaVolum(ruta);
+                if (volumMax && !"multimedia".equals(ruta)) pujaVolum(ruta);   // amb la música, no: s'apujaria també la música
                 int espera = fesXiulets(ruta, xiulets);
                 main.postDelayed(() -> { if (gen == generacio) parla(text, ruta, gen, neural, ritme); }, espera);
             };
@@ -332,6 +337,47 @@ public class VeuRadarPlugin extends Plugin {
 
     // ---------------------------------------------------------------- Bluetooth com a trucada
 
+    /**
+     * Sortida automàtica. Abans, si no hi havia àudio Bluetooth «de música» (A2DP), anava com una trucada: amb Android Auto
+     * per cable no hi ha A2DP (la música va pel cable), i cada avís obria una trucada: la pantalla del cotxe mostrava la
+     * trucada i la música es parava. Ara:
+     *  - si el mòbil fa sonar alguna cosa (música, ràdio per internet, podcast) o està en mode cotxe (Android Auto):
+     *    la veu va pel mateix camí que la música, que només s'abaixa mentre parla (com Google Maps);
+     *  - si no sona res i hi ha Bluetooth de música: també com la música (el cotxe l'agafa per la font Bluetooth);
+     *  - només si el cotxe té Bluetooth de trucades i res més: com una trucada (si no, no se sentiria);
+     *  - sense res connectat: l'altaveu del mòbil.
+     */
+    private String triaAuto() {
+        boolean musica = am.isMusicActive(), cotxe = modeCotxe(), a2dp = hiHaA2dp(), veu = hiHaBluetoothVeu();
+        String r = musica || cotxe || a2dp || hiHaSortidaExterna() ? "multimedia" : veu ? "trucada" : "altaveu";
+        android.util.Log.i("XMVeu", "sortida " + r + " (música=" + musica + ", cotxe=" + cotxe + ", a2dp=" + a2dp + ", bt veu=" + veu + ")");
+        return r;
+    }
+
+    /** Android Auto (i altres pantalles de cotxe) posen el mòbil en mode cotxe. */
+    private boolean modeCotxe() {
+        try {
+            android.app.UiModeManager um = (android.app.UiModeManager) getContext().getSystemService(Context.UI_MODE_SERVICE);
+            return um != null && um.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR;
+        } catch (RuntimeException e) { return false; }
+    }
+
+    /** Sortides de so que no són el mòbil ni una trucada: USB (Android Auto per cable, adaptadors), auriculars, Bluetooth LE. */
+    private boolean hiHaSortidaExterna() {
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+            int t = d.getType();
+            if (t == AudioDeviceInfo.TYPE_USB_ACCESSORY || t == AudioDeviceInfo.TYPE_USB_DEVICE || t == AudioDeviceInfo.TYPE_USB_HEADSET
+                    || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_BUS
+                    || (Build.VERSION.SDK_INT >= 31 && (t == AudioDeviceInfo.TYPE_BLE_HEADSET || t == AudioDeviceInfo.TYPE_BLE_SPEAKER))) return true;
+        }
+        return false;
+    }
+
+    private boolean hiHaA2dp() {
+        for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return true;
+        return false;
+    }
+
     private boolean hiHaBluetoothVeu() {
         if (Build.VERSION.SDK_INT >= 31) {
             for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
@@ -416,6 +462,7 @@ public class VeuRadarPlugin extends Plugin {
         main.postDelayed(() -> {
             if (id != null && !id.equals("avis-" + generacio)) return;
             allibera();
+            EscoltaPlugin.veuParla(false);
             // Mapes: la web sap quan ha acabat de parlar (per escoltar la resposta just després)
             JSObject r = new JSObject();
             r.put("id", id);

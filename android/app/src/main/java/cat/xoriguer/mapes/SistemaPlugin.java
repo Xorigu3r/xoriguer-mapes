@@ -75,6 +75,140 @@ public class SistemaPlugin extends Plugin {
         });
     }
 
+    /**
+     * musica({ fes: 'play' | 'pausa' | 'seguent' }) → { sona }: «Ei Xavi, posa / treu la música». Envia la tecla multimèdia,
+     * com els botons del volant: la rep l'app de música que s'ha fet servir l'última vegada (Spotify, YouTube Music…).
+     */
+    /** volum({ fes: 'puja' | 'baixa' }) → { nivell, max }: «Ei Xavi, puja el volum». El de la música (i de la veu de Mapes). */
+    @PluginMethod
+    public void volum(PluginCall call) {
+        android.media.AudioManager am = (android.media.AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        int dir = "baixa".equals(call.getString("fes")) ? android.media.AudioManager.ADJUST_LOWER : android.media.AudioManager.ADJUST_RAISE;
+        int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+        for (int i = 0; i < Math.max(1, max / 8); i++) am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, 0);
+        JSObject r = new JSObject();
+        r.put("nivell", am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC));
+        r.put("max", max);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void musica(PluginCall call) {
+        String fes = call.getString("fes", "play");
+        android.media.AudioManager am = (android.media.AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        int k = "pausa".equals(fes) ? android.view.KeyEvent.KEYCODE_MEDIA_PAUSE
+                : "seguent".equals(fes) ? android.view.KeyEvent.KEYCODE_MEDIA_NEXT : android.view.KeyEvent.KEYCODE_MEDIA_PLAY;
+        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, k));
+        am.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, k));
+        // Al cap d'una estona, si sona alguna cosa (per dir «no hi ha cap app de música» si no ha funcionat)
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            JSObject r = new JSObject();
+            r.put("sona", am.isMusicActive());
+            call.resolve(r);
+        }, 1500);
+    }
+
+    /** Nom «net» per comparar: minúscules, sense accents ni signes. */
+    private static String netNom(String t) {
+        String n = java.text.Normalizer.normalize(t == null ? "" : t.toLowerCase(java.util.Locale.ROOT), java.text.Normalizer.Form.NFD);
+        return n.replaceAll("\\p{M}", "").replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
+    }
+    private static int distancia(String a, String b) {
+        int[] d = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) d[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            int prev = d[0]; d[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int t = d[j];
+                d[j] = Math.min(Math.min(d[j] + 1, d[j - 1] + 1), prev + (a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1));
+                prev = t;
+            }
+        }
+        return d[b.length()];
+    }
+    /** Com s'assembla el que s'ha dit al nom d'un contacte (0 = gens). */
+    private static int puntua(String q, String nom) {
+        if (nom.isEmpty()) return 0;
+        if (nom.equals(q)) return 100;
+        if (nom.startsWith(q + " ")) return 85;
+        String[] qs = q.split(" "), ns = nom.split(" ");
+        int encerts = 0;
+        for (String w : qs) {
+            for (String x : ns) {
+                if (x.equals(w) || (w.length() >= 5 && distancia(w, x) <= 1)) { encerts++; break; }
+            }
+        }
+        if (encerts == qs.length) return 70 + Math.min(10, encerts);
+        if (nom.contains(q)) return 50;
+        if (q.length() >= 5 && distancia(q, nom) <= 2) return 45;
+        return encerts > 0 ? 20 * encerts : 0;
+    }
+
+    /**
+     * truca({ nom }) → { fet, nom } | { permis: false } | { dubte: [noms] } | { cap: true }:
+     * «Ei Xavi, truca a la Maria». Busca el contacte que més s'assembla i hi truca (pel Bluetooth del cotxe, si hi és).
+     */
+    @PluginMethod
+    public void truca(PluginCall call) {
+        Context c = getContext();
+        boolean contactes = c.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED;
+        boolean trucar = c.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED;
+        if (!contactes || !trucar) {
+            if (getActivity() != null) getActivity().requestPermissions(new String[]{Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE}, 7315);
+            JSObject r = new JSObject(); r.put("permis", false); call.resolve(r); return;
+        }
+        // Amb el número (després del «sí»): truca directament
+        String num = call.getString("num");
+        if (num != null && !num.isEmpty()) {
+            android.util.Log.i("XMSistema", "truca a " + call.getString("nom", "?"));
+            try {
+                android.telecom.TelecomManager tm = (android.telecom.TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+                tm.placeCall(Uri.fromParts("tel", num, null), new android.os.Bundle());
+            } catch (Exception e) { call.reject(String.valueOf(e)); return; }
+            JSObject r = new JSObject(); r.put("fet", true); call.resolve(r); return;
+        }
+        boolean nomes = call.getBoolean("nomes", false);
+        String q = netNom(call.getString("nom", ""));
+        java.util.Map<String, Integer> punts = new java.util.HashMap<>();
+        java.util.Map<String, String> tel = new java.util.HashMap<>(), nomReal = new java.util.HashMap<>();
+        try (android.database.Cursor cu = c.getContentResolver().query(android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{android.provider.ContactsContract.CommonDataKinds.Phone.CONTACT_ID, android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER, android.provider.ContactsContract.CommonDataKinds.Phone.IS_SUPER_PRIMARY},
+                null, null, null)) {
+            while (cu != null && cu.moveToNext()) {
+                String id = cu.getString(0), nom = cu.getString(1), tl = cu.getString(2);
+                if (tl == null || tl.trim().isEmpty()) continue;
+                int p = puntua(q, netNom(nom));
+                if (p <= 0) continue;
+                if (!punts.containsKey(id) || cu.getInt(3) > 0) { tel.put(id, tl); nomReal.put(id, nom); }
+                punts.put(id, Math.max(p, punts.containsKey(id) ? punts.get(id) : 0));
+            }
+        } catch (Exception e) {
+            call.reject(String.valueOf(e)); return;
+        }
+        int millor = 0;
+        for (int v : punts.values()) millor = Math.max(millor, v);
+        JSObject r = new JSObject();
+        if (millor < 45) { r.put("cap", true); call.resolve(r); return; }
+        java.util.List<String> iguals = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, Integer> e : punts.entrySet()) if (e.getValue() == millor) iguals.add(e.getKey());
+        if (iguals.size() > 1 && millor < 100) {
+            com.getcapacitor.JSArray noms = new com.getcapacitor.JSArray();
+            for (int i = 0; i < Math.min(3, iguals.size()); i++) noms.put(nomReal.get(iguals.get(i)));
+            r.put("dubte", noms); call.resolve(r); return;
+        }
+        String id = iguals.get(0);
+        if (nomes) { r.put("nom", nomReal.get(id)); r.put("num", tel.get(id)); call.resolve(r); return; }
+        android.util.Log.i("XMSistema", "truca a " + nomReal.get(id) + " (" + millor + ")");
+        try {
+            android.telecom.TelecomManager tm = (android.telecom.TelecomManager) c.getSystemService(Context.TELECOM_SERVICE);
+            tm.placeCall(Uri.fromParts("tel", tel.get(id), null), new android.os.Bundle());
+        } catch (Exception e) {
+            call.reject(String.valueOf(e)); return;
+        }
+        r.put("fet", true); r.put("nom", nomReal.get(id)); call.resolve(r);
+    }
+
     @PluginMethod
     public void pendent(PluginCall call) {
         JSObject r = new JSObject();

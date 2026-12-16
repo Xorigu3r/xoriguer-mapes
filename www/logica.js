@@ -557,34 +557,168 @@
   const netOrdre = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/['’·\-]/g, ' ').replace(/[.,!?¿¡;:«»"]/g, ' ').replace(/\s+/g, ' ').trim();
   const O = {
-    acaba: /^(acaba|acabar|aturar|finalitzar|acabem|atura|finalitza|cancel la|para|deten|detener|termina|finaliza|cancela|stop|end|cancel|arrete|termine|annule|amaitu|bukatu|gelditu|utzi|remata|deter)( la| el| a| the| l| o)? ?(ruta|navegacio|navegacion|route|navigation|nabigazioa|bidaia|itinerari|itineraire|guiado)?( amaitu| bukatu)?$/,
+    acaba: /^(acaba|acabar|aturar|finalitzar|acabem|atura|finalitza|cancel la|para|deten|detener|termina|finaliza|cancela|stop|end|cancel|arrete|termine|annule|amaitu|bukatu|gelditu|utzi|remata|deter)( la| el| a| the| l| o| aquesta| esta| this| le| la)? ?(ruta|navegacio|navegacion|simulacio|simulacion|simulation|trajecte|trayecto|viatge|viaje|trip|journey|guia|guiatge|trajet|voyage|bidaia|traxecto|viaxe|route|navigation|nabigazioa|bidaia|itinerari|itineraire|guiado)?( amaitu| bukatu)?$/,
     silenci: /^(silenci|silenciar|callar|calla te|calla|silencia|silencia la veu|silencia t|silencia te|calla|calla t|fes silenci|silencio|callate|silencia la voz|mute|be quiet|quiet|silence|tais toi|coupe la voix|isildu|ixo|isilik|cala|cala te|silenciar|silencia a voz)$/,
     parla: /^(parla|torna a parlar|activa la veu|habla|vuelve a hablar|activa la voz|unmute|speak|talk|speak again|parle|reactive la voix|active la voix|hitz egin|ahotsa aktibatu|aktibatu ahotsa|fala|volve falar|activa a voz)$/,
-    temps: /(quant falta|quan falta|quant queda|quan queda|quan arrib|a quina hora|hora d arribada|quants minuts|quants quilometres|cuanto falta|cuando llego|cuando llegamos|a que hora|cuantos minutos|cuantos kilometros|how long|how far|when (do|will) (i|we)|what time|arrival time|eta\b|combien de temps|combien de kilometres|quand (est ce que )?(j|on) arrive|a quelle heure|zenbat falta|noiz iritsi|zer ordutan|zenbat kilometro|canto falta|cando cheg|a que hora cheg|cantos minutos|cantos quilometros)/,
+    temps: /(quant falta|quan falta|quant queda|quan queda|quan arrib|a quina hora|hora d arribada|quants minuts|quants quilometres|cuanto falta|cuando llego|cuando llegamos|a que hora|cuantos minutos|cuantos kilometros|how long|how far|when (do|will) (i|we)|what time|arrival time|\beta\b|combien de temps|combien de kilometres|quand (est ce que )?(j|on) arrive|a quelle heure|zenbat falta|noiz iritsi|zer ordutan|zenbat kilometro|canto falta|cando cheg|a que hora cheg|cantos minutos|cantos quilometros)/,
     general: /(vista general|tota la ruta|veure la ruta|vision general|ver la ruta|toda la ruta|overview|show (the )?(whole )?route|vue d ensemble|voir l itineraire|ikuspegi orokorra|ibilbide osoa|vista xeral|ver a ruta|toda a ruta)/,
     treuParada: /(treu la parada|elimina la parada|quita la parada|borra la parada|remove (the )?stop|cancel (the )?stop|supprime l arret|enleve l arret|annule l arret|kendu geldialdia|ezabatu geldialdia|quita a parada|elimina a parada)/,
-    gas: /(gasolinera|benzinera|gasolina|gasoil|diesel|carburant|gas station|petrol|fuel|station service|station essence|essence|gasolindegi|erregai|gasolineira)/,
+    gas: /(gasoliner|benziner|gasolinera|benzinera|gasolina|benzina|gasoil|gasoleo|diesel|repostar|reposto|omplir el diposit|llenar el deposito|fill up|faire le plein|deposito|diposit|sense combustible|sin combustible|em quedo sense|me quedo sin|carburant|gas station|petrol|fuel|station service|station essence|essence|gasolindegi|erregai|gasolineira)/,
     carrega: /(carregador|cargador|punt de recarrega|punto de recarga|charger|charging|borne|recharge|kargagailu|kargatze|punto de carga)/,
-    descans: /(area de descans|descansar|descans|area de descanso|descanso|rest area|rest stop|aire de repos|repos|atseden)/,
-    menjar: /(cafe|cafeteria|menjar|restaurant|esmorzar|dinar|comer|desayun|food|coffee|eat|manger|jan|kafe|kafetegi|jatetxe|cafetaria|xantar|almorzo)/,
+    descans: /(area de descans|descansar|descans|area de descanso|descanso|rest area|rest stop|aire de repos|repos|atseden|cansat|cansada|cansado|cansada|tired|fatigue|tinc son|tengo sueno|sleepy|nekatuta|logura|canso|estirar les cames|estirar las piernas|stretch my legs|lavabo|\bbanys\b|\bwc\b|\baseo\b|\bbano\b|toilet|restroom|toilettes|komuna)/,
+    menjar: /(cafe|cafeteria|menjar|restaurant|restaurante|esmorzar|dinar|sopar|comer|cenar|desayun|\bfood\b|coffee|\beat\b|lunch|dinner|breakfast|manger|dejeuner|\bdiner\b|\bjan\b|kafe|kafetegi|jatetxe|cafetaria|xantar|almorzo|\bcear\b|\bgana\b|hambre|hungry|\bfaim\b|\bgose|\bfame\b|bocata|entrepa|bocadillo|sandwich)/,
     barata: /(barat|economic|bona de preu|cheap|moins ch|pas cher|merke|mais barata)/,
     casa: /^(a |la |el |mi |my |ma |la mia |a mina |mina |nire )?(casa|home|maison|etxe|etxea|etxera|domicili|domicilio)$/,
     feina: /^(a |la |el |mi |my |au |o |nire )?(feina|treball|trabajo|work|travail|boulot|oficina|office|bureau|lan|lana|lanera|lantokia|traballo|oficina)$/,
-    verb: /^(portar me|porta me|porta m|portam|portem|porteu me|vull anar|anem|ves|ves hi|navega|canvia la destinacio|canvia de destinacio|nova destinacio|llevame|lleva me|quiero ir|vamos|ve|navegar|cambia el destino|cambia de destino|nuevo destino|emmene moi|amene moi|je veux aller|allons|va|aller|navigue|change la destination|change de destination|nouvelle destination|take me|i want to go|lets go|let s go|go|navigate|drive|change (the )?destination|new destination|eraman nazazu|eraman|joan nahi dut|goazen|joan|nabigatu|aldatu helmuga|helmuga berria|levame|leva me|quero ir|imos|vai|cambia o destino|cambia de destino|novo destino)( a la| a l| al| a| fins a| fins| cap a| hasta| hacia| para| to| vers| jusqu a| au| aux| a| ata| ate| cara a)?( la| el| les| los| las| l| le| the| o| os| as)?\s+/,
+    verb: /^(portar me|porta me|porta m|portam|portem|porteu me|vull anar|anar|anem|ves|ves hi|navega|canvia la destinacio|canvia de destinacio|nova destinacio|llevame|lleva me|quiero ir|voy|ir|vamos|ve|navegar|cambia el destino|cambia de destino|nuevo destino|emmene moi|amene moi|je veux aller|allons|va|aller|navigue|change la destination|change de destination|nouvelle destination|take me|i want to go|lets go|let s go|go|navigate|drive|change (the )?destination|new destination|eraman nazazu|eraman|joan nahi dut|goazen|joan|nabigatu|aldatu helmuga|helmuga berria|levame|leva me|quero ir|imos|vai|cambia o destino|cambia de destino|novo destino)( a la| a l| al| a| fins a| fins| cap a| hasta| hacia| para| to| vers| jusqu a| au| aux| a| ata| ate| cara a)?( la| el| les| los| las| l| le| the| o| os| as)?\s+/,
     aparcat: /(on he aparcat|on he deixat el cotxe|on es el cotxe|on tinc el cotxe|donde he aparcado|donde aparque|donde esta (el|mi) coche|donde deje el coche|where did i park|where is my car|where s my car|ou (est ce que )?j ai gare|ou est (ma|la) voiture|non he aparcat|non aparcat|non est el cotxe|non tinc el cotxe|non he deixat el cotxe|non es el cotxe|non esta el cotxe|non esta (el|mi) coche|non est la voiture|non est ma voiture|non esta o coche|onde aparquei|onde deixei o coche|onde esta o coche|non he aparcat|non aparcat|non esta el coche|non esta mi coche|non deje el coche|non aparque|non he aparcado|non est le|aparkatu dut|non aparkatu|non dago (nire )?autoa|non dago kotxea|non utzi dut (autoa|kotxea))/,
+    // Ordres noves (desembre 2026)
+    meteo: /(quin temps|que temps fara|temps fara|el temps a|el temps de|plouria|plourà|ploura|fara sol|que tiempo|tiempo hara|el tiempo en|va a llover|lloverá|llovera|weather|will it rain|quel temps|la meteo|il va pleuvoir|eguraldi|euria|que tempo|tempo fara|vai chover)/,
+    silenciAlt: /(silencia|silenciar|apaga|apagar|treu|treure|calla|quita|quitar|mute|turn off|switch off|coupe|couper|eteins|eteindre|isildu|itzali|kendu|cala)( l| la| el| a| the| le)? ?(altaveu|altavoz|veu|voz|voice|speaker|voix|son|haut parleur|ahotsa|bozgorailua|bozgorailu|voz|altofalante)$/,
+    parlaAlt: /(activa|activar|encen|encendre|engega|torna a activar|enciende|encender|pon|turn on|switch on|unmute|active|activer|allume|rallume|piztu|aktibatu|acende|activa)( l| la| el| a| the| le)? ?(altaveu|altavoz|veu|voz|voice|speaker|voix|son|haut parleur|ahotsa|bozgorailua|altofalante)$/,
+    recalcula: /^(recalcula|recalcular|recalculeu|torna a calcular|recalcula me|recalculate|reroute|recalcule|recalculer|birkalkulatu|berriro kalkulatu|volve calcular|vuelve a calcular)( la| the| l| a)? ?(ruta|route|itineraire|ibilbidea|cami)?$/,
+    musicaOn: /^(posa|posa m|posa hi|engega|activa|reprodueix|continua|segueix amb|pon|pon me|ponme|enciende|reproduce|sigue con|play|put on|start|resume|mets|lance|remets|joue|jarri|piztu|erreproduzitu|pon|pon me|continua)( la| el| una| some| de la| the| de| a| algo de)? ?(musica|music|musique|cancion|canco|musika|musica)$/,
+    musicaOff: /^(treu|treure|para|parar|atura|aturar|apaga|apagar|pausa|calla|quita|quitar|deten|detener|stop|pause|turn off|mute|arrete|arreter|coupe|couper|eteins|mets en pause|kendu|gelditu|itzali|pausatu|apaga|para|deter)( la| el| the| le| a)? ?(musica|music|musique|cancion|canco|musika)$/,
+    seguentCanco: /(seguent canco|canco seguent|passa (de |la )?canco|salta (la )?canco|siguiente cancion|cancion siguiente|pasa (de |la )?cancion|next song|next track|skip (the )?song|chanson suivante|piste suivante|hurrengo abestia|seguinte cancion)/,
+    hotels: /(hotel|hostal|allotjament|on dormir|on puc dormir|alojamiento|donde dormir|lodging|where (can i|to) sleep|hebergement|ou dormir|ostatu|lo egin|aloxamento|onde durmir)/,
+    informa: /^(hi ha|hi han|hay|there s|there is|theres|il y a|badago|dago|hai|avisa|avisa d|avisa de|informa|informa d|informa de|reporta|report|signale|signaler|avisar de)?\s*(un |una |uns |unes |a |an |des |un |o |unha )?(accident|accidente|crash|obres|obra|obras|roadworks|works|travaux|lanak|control|control policial|control de policia|policia|police|controle|controle de police|kontrola|polizia|cotxe aturat|vehicle aturat|cotxe avariat|coche parado|coche averiado|vehiculo parado|stopped car|broken down car|stopped vehicle|voiture arretee|voiture en panne|auto gelditua|coche detido|objecte|objecte a la calcada|objeto|objeto en la calzada|object on the road|objet sur la route|embus|atasco|retencio|traffic jam|bouchon|auto ilara)( a la carretera| en la carretera| on the road| sur la route| aqui| aqui davant| here| ici)?$/,
+    queHiHa: /(que hi ha (a la ruta|davant|mes endavant|per la carretera|a la carretera)|hi ha (res|algun avis|alguna cosa|algun problema) (a la ruta|davant|per la carretera)?|que hay (en la ruta|delante|por la carretera|mas adelante)|hay algo (en la ruta|delante)|what s ahead|whats ahead|anything ahead|what s on the route|qu y a t il (sur la route|devant)|zer dago (aurrean|bidean)|que hai (na ruta|diante))/,
     verbFi: /\s+(eraman nazazu|eraman|joan nahi dut|joan|goazen|nabigatu)$/,
     respon: /^(respon|respondre|contesta|contestar|responde|responder|reply|answer|reply to|repond|reponds|repondre|erantzun|erantzun iezaiozu|responde lle|contestalle)(\s+(.*))?$/,
     missatges: /(llegeix|llegir|torna a llegir|repeteix|lee|leer|vuelve a leer|repite|read|repeat|lis|lire|relis|irakurri|errepikatu|le|ler|volve ler)( me)?( els| el| los| las| the| my| mes| mis| meus| les| le| os| o| a)?( darrers?| ultims?| ultimos?| last| derniers?| azken)? ?(missatges?|mensajes?|messages?|mezuak?|mezua|mensaxes?|whatsapp|whatsapps)/,
     audio: /(escolta|escoltar|posa|posa m|reprodueix|pon|pon me|escucha|escuchar|reproduce|play|listen to|ecoute|joue|mets|entzun|jarri|erreproduzitu|escoita|reproduce)( l| el| la| the| le| o| a)?\s*(audio|nota de veu|missatge de veu|mensaje de voz|nota de voz|voice note|voice message|message vocal|vocal|audioa|ahots mezua|mensaxe de voz)\b/,
   };
+  // Cortesia i farciment, al principi i al final: «pots posar música, si us plau» → «posar música»
+  const FARCIT_INI = /^(ei|hey|oye|hola|ep|ok|okay|bueno|be|vale|d acord|doncs|pues|well|so|alors|tiens|beno|bueno|xavi|xoriguer|si us plau|sisplau|per favor|porfa|por favor|please|s il te plait|s il vous plait|mesedez|pots|podries|pot|podem|puc|que pots|em pots|me pots|em podries|me podries|vull que|voldria que|m agradaria|puedes|podrias|me puedes|me podrias|quiero que|querria que|can you|could you|would you|will you|i want you to|i d like you to|peux tu|pourrais tu|tu peux|tu pourrais|je voudrais que|ahal duzu|ahal zenuke|podes|poderias|me podes|quero que|gustariame que)\s+/;
+  const FARCIT_FI = /\s+(si us plau|sisplau|per favor|porfa|por favor|please|s il te plait|s il vous plait|mesedez|gracies|merci|gracias|thanks|thank you|eskerrik asko|grazas|ara|ara mateix|ahora|now|maintenant|orain|agora|xavi)$/;
+  function netFarcit(n) {
+    for (let i = 0; i < 6; i++) { const a = n; n = n.replace(FARCIT_INI, '').replace(FARCIT_FI, '').trim(); if (a === n) break; }
+    return n;
+  }
+
+  /*
+   * Ordres dites amb naturalitat: si cap frase coneguda no hi encaixa, es mira quines paraules hi ha i on.
+   * «Apaga la música, que vull escoltar la ràdio», «para el GPS», «hi ha un cotxe parat al voral», «tinc gana»…
+   * Només quan no comença per «porta'm a», «ves a»…: «porta'm al carrer de la Música» és una destinació.
+   */
+  const P = {
+    volum: /\b(volum|volumen|volume|bolumen|son|so|sonido|sound)\b/,
+    puja: /\b(puja|pujar|apuja|apujar|augmenta|augmentar|mes fort|mes alt|sube|subir|aumenta|aumentar|mas alto|mas fuerte|turn up|turn it up|louder|volume up|monte|monter|augmente|plus fort|igo|igon|ozenago|altu|sube|mais alto|mais forte)\b/,
+    baixa: /\b(baixa|baixar|abaixa|abaixar|redueix|reduir|mes fluix|mes baix|baja|bajar|mas bajo|mas flojo|turn down|turn it down|quieter|volume down|baisse|baisser|moins fort|jaitsi|jeitsi|baixo|mais baixo|baixa)\b/,
+    musica: /\b(musica|music|musique|musika|canco|cancons|cancion|canciones|song|songs|chanson|abesti|spotify|youtube music|playlist|llista de reproduccio|disc|cd)\b/,
+    veu: /\b(veu|voz|voice|voix|ahots|ahotsa|altaveu|altavoz|speaker|haut parleur|bozgorailu|bozgorailua|indicacions|indicaciones|instructions|guia de veu|navegador|navegadora|gps|xavi|avisos|so|sonido|sound|son)\b/,
+    apaga: /\b(apaga|apagar|apagues|treu|treure|treguis|para|parar|paris|atura|aturar|aturis|pausa|pausar|posa en pausa|calla|callar|callis|silencia|silenciar|silenci|quita|quitar|deten|detener|stop|pause|off|mute|shut up|be quiet|arrete|arreter|coupe|couper|eteins|eteindre|tais|isildu|itzali|kendu|gelditu|pausatu|cala|desactiva|desactivar|desactivate|disable|no parlis|no hables|don t talk|deixa de parlar|deja de hablar|prou|basta|enough|ja n hi ha prou|sense)\b/,
+    engega: /\b(posa|posar|posa m|posem|engega|engegar|encen|encendre|activa|activar|reprodueix|continua|pon|poner|enciende|encender|reproduce|play|put on|turn on|switch on|start|resume|unmute|mets|lance|allume|active|joue|jarri|piztu|aktibatu|erreproduzitu|acende|torna a|vuelve a|again|de nou|otra vez|una altra vegada|parla|habla|speak|talk|parle|fala)\b/,
+    seguent: /\b(seguent|siguiente|next|suivante|hurrengo|seguinte|salta|saltar|skip|passa|pasa|canvia de canco|cambia de cancion|change (the )?song)\b/,
+    recalc: /(recalcul|recalcular|recalculate|reroute|recalcule|birkalkul|torna a calcular|vuelve a calcular|calcula de nou|calcula una altra|calcula otra|altra ruta|un altre cami|otra ruta|otro camino|another route|other route|different route|autre itineraire|autre chemin|beste ibilbide|outra ruta|ruta alternativa|alternative route|m he equivocat|m he perdut|me he equivocado|me he perdido|i m lost|wrong way|je me suis trompe|je suis perdu)/,
+    fi: /\b(fide|findruta|acaba|acabar|acabem|acabis|atura|aturar|para|parar|finalitza|finalitzar|fi|final|finalitzem|cancel la|cancel lar|cancela|cancelar|cancel|deixa|deja|termina|terminar|finaliza|finalizar|stop|end|quit|exit|arrete|arreter|termine|terminer|annule|annuler|fin|amaitu|bukatu|gelditu|utzi|remata|rematar|tanca|tancar|cierra|cerrar|close|ferme|itxi|pecha)\b/,
+    ruta: /\b(ruta|rutes|navegacio|navegacion|navigation|simulacio|simulacion|simulation|trajecte|trayecto|viatge|viaje|trip|journey|guia|guiatge|guiado|trajet|voyage|bidaia|traxecto|viaxe|route|nabigazioa|itinerari|itineraire|ibilbide|ibilbidea|gps|navegador|recorregut|recorrido)\b/,
+    pregunta: /^(que|quin|quina|quins|quines|hi ha (algun|alguna|res|cap)|hay (algun|alguna|algo)|como esta|com esta|com va|como va|is there|are there|any|what|how is|est ce qu il y a|y a t il|qu y a t il|zer|ba al dago|badago|que hai|hai algun|como vai)\b/,
+    davant: /\b(davant|endavant|mes endavant|a la ruta|per la ruta|per la carretera|a la carretera|pel cami|delante|adelante|en la ruta|por la carretera|en la carretera|ahead|on the route|on the road|devant|sur la route|sur l itineraire|aurrean|bidean|errepidean|diante|na ruta|pola estrada|transit|trafic|trafico|traffic|circulacio|circulacion|carretera|estat de la carretera)\b/,
+    truca: /^(truca|trucar|truca li|trucal|truqui|truque|truquis|truqueu|trucau|trucam|truquin|fes una trucada|fes una trucada a|telefona|telefonar|llama|llamar|llamale|haz una llamada|telefonea|call|phone|ring|dial|make a call to|appelle|appeler|telephone|deitu|deitu iezaiozu|chama|chamar|chamalle|liga|ligar)( a| al| a la| a l| an| na| no| ao| a o| a a| to| les| el| la| en)?\s+(.+)$/,
+    aparca: /\b(aparcar|aparcament|aparcaments|aparcamiento|aparcamientos|parking|parkings|car park|garer|se garer|stationner|stationnement|aparkatu|aparkaleku|aparcadoiro|on deixo el cotxe|donde dejo el coche|where (can i|to) park)\b/,
+    peatges: /\b(peatge|peatges|peaje|peajes|toll|tolls|peage|peages|ordainsari|portaxe|portaxes|autopista de pagament|autopista de pago)\b/,
+    autopista: /\b(autopista|autopistes|autopistas|autovia|autovies|autovias|motorway|highway|freeway|autoroute|autoroutes|autobide|autobidea)\b/,
+    evita: /\b(evita|evitar|evitis|sense|no vull|no vull anar|no passis|no pasar|no quiero|sin|avoid|without|no tolls|evite|eviter|sans|saihestu|gabe|ez|sen|non quero)\b/,
+  };
+  const INFORMA = [
+    ['accident', /\b(accident|accidents|accidente|accidentes|crash|collision|xoc|xocat|topada|choque|chocado|carambola|accrochage|istripu|istripua|colision)\b/],
+    ['control', /\b(control|controls|controle|controles|policia|policies|mossos|guardia civil|guardia urbana|urbana|police|cops|gendarme|gendarmes|gendarmerie|polizia|ertzaintza|kontrola|radar mobil|radar movil|mobile radar|speed trap|alcoholemia|alcoholimetre|bufar)\b/],
+    ['obra', /\b(obres|obra|obras|roadworks|road works|construction|travaux|chantier|lanak|obra|carril tallat|carril cortado|lane closed|voie fermee|carril itxita|carril pechado|tall de carril|un sol carril|un solo carril)\b/],
+    ['aturat', /\b(cotxe|cotxes|vehicle|vehicles|coche|coches|vehiculo|camio|camion|furgoneta|moto|car|truck|van|voiture|camion|kotxe|kotxea|auto|autoa|ibilgailu|carro)\b.*\b(aturat|aturada|parat|parada|avariat|averiat|averiado|parado|detenido|stopped|broken down|stalled|arrete|arretee|en panne|gelditu|gelditua|matxuratua|detido|avariado|al voral|al arcen|en el arcen|on the shoulder|sur la bande)\b|\b(avariat|averiat|averiado|en panne|broken down|matxuratua|avariado)\b/],
+    ['objecte', /\b(objecte|objectes|objeto|objetos|object|objects|objet|objets|cosa|coses|caixa|caixes|pedra|pedres|roca|roques|branca|branques|arbre|roda|pneumatic|caja|piedra|piedras|rama|arbol|rueda|neumatico|box|stone|rock|branch|tree|tyre|tire|debris|pierre|branche|arbre|pneu|objektu|harri|adar|zuhaitz|obxecto|pedra|animal|animals|gos|senglar|jabali|dog|boar|chien|sanglier|cervo|ciervo|deer|vaca|cavall|caballo|horse)\b/],
+    ['embus', /\b(embus|embussos|cua|cues|retencio|retencions|atasco|atascos|retencion|retenciones|cola|jam|traffic jam|congestion|queue|tailback|bouchon|bouchons|embouteillage|ilara|auto ilara|atasco|retencion)\b/],
+    ['perill', /\b(perill|perillos|perillosa|peligro|peligroso|peligrosa|danger|dangerous|hazard|arrisku|arriskutsu|perigo|perigoso|gel|glac|hielo|ice|verglas|izotz|xeo|boira|niebla|fog|brouillard|laino|neboa|inundat|inundacio|inundado|flood|flooded|inonde|uholde|asolagado|oli|aceite|oil|huile|olio)\b/],
+  ];
+  function intencio(n, ll) {
+    const t = ' ' + n + ' ';
+    const te = (re) => re.test(n);
+    // Trucar: «truca a la Maria», «fes una trucada al Joan», «llama a mamá»
+    const tr = n.match(P.truca);
+    if (tr) {
+      let q = tr[3].trim();
+      for (let i = 0; i < 3; i++) q = q.replace(/^(a la|a l|al|a|la|el|en|na|n|les|los|las|to|au|aux|ao|o|da|de|mi|my|mon|ma|nire|meu|miña|mia|meva|mon|el meu|la meva)\s+/, '');
+      q = q.replace(/\s+(per telefon|por telefono|on the phone|au telephone|telefonoz|por telefono|ara|ahora|now)$/, '');
+      if (q) return { accio: 'truca', q };
+    }
+    // Volum: «puja el volum», «més fort», «abaixa la música»
+    if (te(P.puja) && (te(P.volum) || te(P.musica) || n.split(' ').length <= 3)) return { accio: 'volum', fes: 'puja' };
+    if (te(P.baixa) && (te(P.volum) || te(P.musica) || n.split(' ').length <= 3)) return { accio: 'volum', fes: 'baixa' };
+    // Música
+    if (te(P.musica) && !te(P.ruta)) {
+      if (te(P.seguent)) return { accio: 'musica', fes: 'seguent' };
+      if (te(P.apaga) && !/\b(posa|pon|put on|mets|jarri)\b/.test(n)) return { accio: 'musica', fes: 'pausa' };
+      return { accio: 'musica', fes: 'play' };
+    }
+    // Avisos de veu (silenciar / tornar a parlar)
+    if (te(P.veu) && !te(P.ruta) && !te(P.musica)) {
+      if (te(P.apaga)) return { accio: 'silenci' };
+      if (te(P.engega)) return { accio: 'parla' };
+    }
+    if (/^(calla|calla t|callat|silenci|silencio|shut up|be quiet|tais toi|isildu|isilik|cala|prou|basta)\b/.test(n)) return { accio: 'silenci' };
+    // Recalcular / una altra ruta
+    if (te(P.recalc)) return { accio: 'recalcula' };
+    // Evitar peatges o autopistes
+    if (te(P.evita) && (te(P.peatges) || te(P.autopista))) return { accio: 'evita', peatges: true, autopistes: te(P.autopista) };
+    // Acabar la ruta: «fi de ruta», «para el GPS», «ja està, acaba», «tanca la navegació»
+    if (te(P.fi) && (te(P.ruta) || n.split(' ').length <= 2)) return { accio: 'acaba' };
+    if (/\b(ja he arribat|hem arribat|he llegado|hemos llegado|i m here|we re here|we have arrived|je suis arrive|nous sommes arrives|iritsi naiz|iritsi gara|cheguei|chegamos)\b/.test(n)) return { accio: 'acaba' };
+    // Preguntes sobre el que hi ha al davant
+    if (te(P.pregunta) && (te(P.davant) || INFORMA.some(([, re]) => re.test(n)))) return { accio: 'queHiHa' };
+    // Avisar d'alguna cosa que hi ha a la carretera
+    for (const [tipus, re] of INFORMA) if (re.test(n)) return { accio: 'informa', tipus };
+    // Aparcar
+    if (te(P.aparca)) return { accio: 'aparca' };
+    return null;
+  }
+
+  // Respostes de seguiment (després de «busca hotels», «tinc gana», «on puc aparcar», «truca a…» amb dubte)
+  const ORD = [
+    [0, /^(primer|primera|primero|primeros|first|premier|premiere|lehena|lehenengoa|lehenengo|primeiro|primeira|1|u|1r|1a)$/],
+    [1, /^(segon|segona|segundo|segunda|second|deuxieme|seconde|bigarren|bigarrena|2|dos|dues|2n|2a)$/],
+    [2, /^(tercer|tercera|tercero|third|troisieme|hirugarren|hirugarrena|terceiro|terceira|3|tres|3r|3a)$/],
+    [-1, /^(seguent|altre|altra|otro|otra|another|other|next|autre|suivant|suivante|beste|bat|outro|outra|seguinte|diferent|diferente|different)$/],
+    [0, /^(proper|propera|cercano|cercana|closest|nearest|proche|hurbilena|gertuena|preto|mes|mas|most|plus)$/],
+  ];
+  const BUIT_TRIA = /^(porta|portam|porta m|portar|porta me|ves|ves hi|anem|vull|el|la|al|a|l|els|les|de|del|i|no|un|una|uns|unes|millor|hi|truca|trucar|llama|llamar|call|el que|la que|the|le|au|o|a|ao|da|aquest|aquesta|este|esta|this|that|one|hotel|parada|lloc|sitio|place|opcio|opcion|option|aparcament|restaurant|gasolinera|benzinera|contacte|me|m|take|go|to|y|and|et|eta|e|ese|esa|mejor|better|plutot|nahiago|mellor|millor|vale|val|ok|si|sí|pues|doncs|bueno|be|millor el|millor la|lleva|llevame)$/;
+  function triaOrdre(n) {
+    const w = n.split(' ').filter(Boolean);
+    if (!w.length || w.length > 7) return null;
+    let quin = null;
+    for (const x of w) {
+      const o = ORD.find(([, re]) => re.test(x));
+      if (o) { if (quin == null || (quin === 0 && o[0] !== 0)) quin = o[0]; continue; }
+      if (!BUIT_TRIA.test(x)) return null;
+    }
+    return quin == null ? null : { accio: 'tria', n: quin };
+  }
+
   function interpretaOrdre(text, ll) {
-    let n = netOrdre(text).replace(/^(ei|hey|oye|hola|ep|ok|okay)?\s*(xoriguer|xavi)\s*/, '').trim();
+    let n = netFarcit(netOrdre(text).replace(/^(ei|hey|oye|hola|ep|ok|okay)?\s*(xoriguer|xavi)\s*/, '').trim());
     if (!n) return { accio: 'res' };
+    if (/(ben valorat|millor valorat|mes estrelles|ben puntuat|millor puntuat|el millor|la millor|mejor valorado|mejor valorada|mas estrellas|mejor puntuado|el mejor|la mejor|best rated|highest rated|top rated|the best|most stars|mieux note|plus d etoiles|le meilleur|la meilleure|balorazio onena|izar gehien|onena|mellor valorado|mais estrelas|o mellor|a mellor)/.test(n)) return { accio: 'tria', n: 'millor' };
+    if (/^(aquest|aquesta|aquest mateix|aquell|aquella|este|esta|ese|esa|that one|this one|celui la|celle la|hori|hau|ese mesmo|ese|esa)$/.test(n)) return { accio: 'tria', n: 'aquest' };
+    const tri = triaOrdre(n);
+    if (tri) return tri;
+    if (P.truca.test(n) || (P.evita.test(n) && (P.peatges.test(n) || P.autopista.test(n)))) { const it = intencio(n, ll); if (it) return it; }
     if (O.treuParada.test(n)) return { accio: 'treuParada' };
-    if (O.silenci.test(n)) return { accio: 'silenci' };
-    if (O.parla.test(n)) return { accio: 'parla' };
+    if (O.musicaOff.test(n)) return { accio: 'musica', fes: 'pausa' };
+    if (O.musicaOn.test(n)) return { accio: 'musica', fes: 'play' };
+    if (O.seguentCanco.test(n)) return { accio: 'musica', fes: 'seguent' };
+    if (O.silenci.test(n) || O.silenciAlt.test(n)) return { accio: 'silenci' };
+    if (O.parla.test(n) || O.parlaAlt.test(n)) return { accio: 'parla' };
+    if (O.recalcula.test(n)) return { accio: 'recalcula' };
+    if (O.queHiHa.test(n)) return { accio: 'queHiHa' };
+    const inf = n.match(O.informa);
+    if (inf && (inf[1] || inf[2] || n === inf[3])) {
+      const w = inf[3];
+      const tipus = /accident|crash/.test(w) ? 'accident' : /obr|work|travaux|lanak/.test(w) ? 'obra' : /control|polic|kontrola|polizia/.test(w) ? 'control'
+        : /objec|objet/.test(w) ? 'objecte' : /embus|atasco|retencio|jam|bouchon|ilara/.test(w) ? 'embus' : 'aturat';
+      return { accio: 'informa', tipus };
+    }
     if (O.acaba.test(n)) return { accio: 'acaba' };
     if (O.temps.test(n)) return { accio: 'temps' };
+    if (O.meteo.test(n)) return { accio: 'meteo' };
     if (O.general.test(n)) return { accio: 'general' };
     if (O.aparcat.test(n)) return { accio: 'aparcat' };
     if (O.audio.test(n)) return { accio: 'audio' };
@@ -596,10 +730,14 @@
       return { accio: 'respon', q };
     }
     for (const cat of ['gas', 'carrega', 'descans', 'menjar']) if (O[cat].test(n)) return { accio: 'parada', cat, barata: O.barata.test(n) };
+    // «Porta'm a l'Hotel Avenida» és una destinació; «busca hotels», «on puc dormir», «porta'm a un hotel», la llista
+    const mv = n.match(O.verb), resta = mv ? n.slice(mv[0].length).trim() : n;
+    if (O.hotels.test(n) && !(mv && !/^(un |una |algun |a |an )?(hotel|hotels|hostal|hostals|allotjament|alojamiento|hoteles|hotel|lodging|hebergement|ostatu|aloxamento)$/.test(resta))) return { accio: 'hotels' };
+    if (!mv && !(ll === 'eu' && O.verbFi.test(n))) { const it = intencio(n, ll); if (it) return it; }
     let verb = false;
     const m = n.match(O.verb);
     if (m) { n = n.slice(m[0].length).trim(); verb = true; }
-    const m2 = n.match(O.verbFi);
+    const m2 = ll === 'eu' && n.match(O.verbFi);
     if (m2) { n = n.slice(0, -m2[0].length).trim(); verb = true; }
     if (O.casa.test(n)) return { accio: 'casa' };
     if (O.feina.test(n)) return { accio: 'feina' };

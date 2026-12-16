@@ -81,3 +81,6 @@ missatges/local.properties
 missatges/build/
 missatges/app/build/
 missatges/.gradle/
+
+# Llocs d'Overture (es generen amb eines/llocs_overture.py)
+eines/llocs/

@@ -24,6 +24,12 @@ export const COLORS = {
 export const RUTA = { color: '#1396F4', vora: '#1D65DC', alternativa: '#A9CFF7', altVora: '#7EACE3', feta: '#8FB3D6' };
 
 const FONT = ['Noto Sans Regular'], FONT_B = ['Noto Sans Bold'];
+/** Color del cartell segons el codi (com app.js colorRef): A/AP/E blau, N vermell, C taronja, T/B/L/GI verd, Diputació groc. */
+const PRE_REF = ['slice', ['upcase', ['get', 'ref']], 0, ['max', 0, ['index-of', '-', ['get', 'ref']]]];
+const COLOR_REF = ['match', PRE_REF, ['A', 'AP', 'E'], 'blau', 'N', 'vermell',
+  'C', ['match', ['get', 'ref'], ['C-16', 'C-17', 'C-25', 'C-32', 'C-33', 'C-58', 'C-60'], 'blau', 'taronja'],
+  ['T', 'B', 'L', 'GI'], ['match', ['get', 'ref'], ['B-10', 'B-20', 'B-21', 'B-22', 'B-23', 'B-24', 'B-25', 'B-30', 'B-40'], 'blau', 'verd'],
+  ['TV', 'TP', 'BV', 'BP', 'LV', 'LP', 'GIV', 'GIP'], 'groc', 'blanc'];
 const COLOR_POI = ['match', ['get', 'class'],
   ['restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'ice_cream', 'bakery'], '#F28B00',
   ['lodging'], '#A05CE6',
@@ -75,16 +81,16 @@ export function estil(mode, llengua) {
       { id: 'nom-carrer', type: 'symbol', source: 'omt', 'source-layer': 'transportation_name', minzoom: 14, filter: cls('minor', 'secondary', 'tertiary', 'primary', 'trunk'),
         layout: { 'symbol-placement': 'line', 'text-field': nom, 'text-font': FONT, 'text-size': interp(14, 10, 18, 14) },
         paint: { 'text-color': c.text, 'text-halo-color': c.textHalo, 'text-halo-width': 1.5 } },
-      // Codis de carretera amb el color dels cartells: autopistes i autovies en blau, nacionals en vermell, la resta en blanc.
+      // Codis de carretera amb el color dels cartells de veritat (COLOR_REF).
       { id: 'codi-carretera', type: 'symbol', source: 'omt', 'source-layer': 'transportation_name', minzoom: 7,
         filter: ['all', ['has', 'ref'], ['<=', ['get', 'ref_length'], 8], cls('motorway', 'trunk', 'primary', 'secondary', 'tertiary')],
         layout: {
           'symbol-placement': 'line', 'symbol-spacing': 400, 'text-rotation-alignment': 'viewport', 'icon-rotation-alignment': 'viewport',
           'text-field': ['get', 'ref'], 'text-font': FONT_B, 'text-size': 11,
-          'icon-image': ['case', ['==', ['get', 'class'], 'motorway'], 'escut-blau', ['==', ['slice', ['get', 'ref'], 0, 2], 'N-'], 'escut-vermell', 'escut-blanc'],
+          'icon-image': ['case', ['==', ['get', 'class'], 'motorway'], 'escut-blau', ['concat', 'escut-', COLOR_REF]],
           'icon-text-fit': 'both', 'icon-text-fit-padding': [2, 5, 2, 5],
         },
-        paint: { 'text-color': ['case', ['any', ['==', ['get', 'class'], 'motorway'], ['==', ['slice', ['get', 'ref'], 0, 2], 'N-']], '#FFFFFF', '#1F2328'] } },
+        paint: { 'text-color': ['case', ['==', ['get', 'class'], 'motorway'], '#FFFFFF', ['match', COLOR_REF, ['blau', 'vermell', 'verd'], '#FFFFFF', '#1F2328']] } },
       // Llocs (com Apple Maps): punt de color segons el tipus i el nom del mateix color. Menjar taronja, hotels lila,
       // botigues groc, salut vermell, transport i aparcament blau, cultura i turisme rosa, parcs verd.
       { id: 'lloc-punt', type: 'circle', source: 'omt', 'source-layer': 'poi', minzoom: 15, filter: ['<=', ['get', 'rank'], 25],
@@ -116,4 +122,7 @@ export function posaEscuts(map) {
   fes('escut-blau', '#1E5BC6', '#FFFFFF');
   fes('escut-vermell', '#D3352B', '#FFFFFF');
   fes('escut-blanc', '#FFFFFF', '#5A5F66');
+  fes('escut-taronja', '#F39200', '#FFFFFF');
+  fes('escut-verd', '#00873E', '#FFFFFF');
+  fes('escut-groc', '#FFD200', '#FFFFFF');
 }

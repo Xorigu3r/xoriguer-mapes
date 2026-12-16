@@ -103,6 +103,14 @@
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
+        <!-- Mapes com a motor de veu (veus naturals): per a Mapes Missatges i, si es vol, per a tot el mòbil -->
+        <service android:name=".VeuServei" android:label="Mapes · veus naturals" android:exported="true">
+            <intent-filter><action android:name="android.intent.action.TTS_SERVICE" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+            <meta-data android:name="android.speech.tts" android:resource="@xml/motor_veu" />
+        </service>
+        <activity android:name=".VeuDades" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter><action android:name="android.speech.tts.engine.CHECK_TTS_DATA" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+        </activity>
     </application>
 
     <!-- Permissions -->
@@ -115,6 +123,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- «Ei Xoriguer» i ordres de veu -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <!-- «Ei Xavi, truca a…» -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />

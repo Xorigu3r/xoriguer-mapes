@@ -210,6 +210,7 @@ public class MissatgesPlugin extends Plugin {
             mp.setOnErrorListener((m, w, e) -> { fiAudio("error"); return true; });
             mp.prepare();
             mp.start();
+            EscoltaPlugin.veuParla(true);   // la nota de veu no ha de despertar «Ei Xavi»
         } catch (Exception e) { Log.e(TAG, "sona", e); fiAudio("error"); }
     }
 
@@ -223,6 +224,7 @@ public class MissatgesPlugin extends Plugin {
     }
 
     private void acabaAudio() {
+        if (mp != null) EscoltaPlugin.veuParla(false);
         if (mp != null) { try { mp.stop(); } catch (Exception ignored) {} try { mp.release(); } catch (Exception ignored) {} mp = null; }
         if (focus != null && Build.VERSION.SDK_INT >= 26) {
             ((AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE)).abandonAudioFocusRequest(focus);
