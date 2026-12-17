@@ -46,6 +46,9 @@ body.previsio-on .b-jo, body.nav .b-jo { display: none; }
 .cerca-res b { font-weight: 600; }
 .cerca-res small { color: var(--panell-text2); margin-top: 2px; font-size: .85rem; }
 .cerca-res .buit { padding: 12px 16px; color: var(--panell-text2); }
+.cerca-res button { display: flex; align-items: center; gap: 12px; }
+.cerca-res .r-t { display: flex; flex-direction: column; min-width: 0; }
+.cerca-res .r-ic { flex: none; width: 30px; height: 30px; border-radius: 50%; background: #EEF1F3; display: grid; place-items: center; font-size: 1rem; }
 body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; }
 
 /* ---------------- Previsió (panell com CarPlay: rutes i botó verd) ---------------- */
@@ -537,3 +540,7 @@ body.menu-obert .via-actual, body.menu-obert .nav-dreta > button { visibility: h
 .neural[hidden] { display: none; }
 .neural p { margin: 4px 0; }
 .neural-b { display: flex; gap: 12px; align-items: center; margin-top: 6px; }
+
+/* Túnel (de dia): el mapa s'enfosqueix */
+#mapa canvas { transition: filter 1.2s; }
+body.tunel #mapa canvas { filter: brightness(.45) saturate(.7); }
