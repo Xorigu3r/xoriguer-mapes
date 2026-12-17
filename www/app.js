@@ -2,7 +2,7 @@
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import { estil, posaEscuts, RUTA } from './estil.js';
 
-export const VERSIO = '0.8.15';
+export const VERSIO = '0.8.22';
 const NAV = window.NAV, I18N = window.I18N;
 const T_ = (s, v) => I18N.t(s, v);
 const $ = (s) => document.querySelector(s);
@@ -47,6 +47,8 @@ const AJ_DEF = { silenci: false, parla: 'tot', veu: '', sortida: 'auto', ritme: 
   descans: true, aparcaDesti: true, habitual: true, meteo: true };
 let AJ = { ...AJ_DEF };
 try { AJ = { ...AJ_DEF, ...JSON.parse(localStorage.getItem('xm.ajustos') || '{}') }; } catch {}
+// 0.8.19: «com una trucada» tallava la música, mostrava la trucada al cotxe i arribava tard: passa a automàtic (un sol cop)
+if (AJ.sortida === 'trucada' && !AJ.sortidaV2) { AJ.sortida = 'auto'; AJ.sortidaV2 = true; try { localStorage.setItem('xm.ajustos', JSON.stringify(AJ)); } catch {} }
 const desaAj = () => localStorage.setItem('xm.ajustos', JSON.stringify(AJ));
 I18N.posa(AJ.idioma || localStorage.getItem('idioma') || '');
 document.documentElement.lang = I18N.llengua;
@@ -54,6 +56,14 @@ I18N.tradueix(document.body);
 
 /* ---------------------------------------- Utilitats ---------------------------------------- */
 let toastT;
+/* Resposta a una ordre de veu: cartell gran amb el que has dit i la resposta, 10 s (o fins que el toques) */
+let respT, ordreDita = '';
+function resposta(t, ms = 10000) {
+  const el = $('#resposta'); if (!el) { toast(t, 5000); return; }
+  $('#resp-dit').textContent = ordreDita ? '«' + ordreDita + '»' : '';
+  $('#resp-text').textContent = t; el.hidden = false;
+  clearTimeout(respT); respT = setTimeout(() => { el.hidden = true; ordreDita = ''; }, ms);
+}
 function toast(t, ms = 3000) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { el.hidden = true; }, ms); }
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 async function json(url, op = {}, ms = 15000) {
@@ -483,12 +493,20 @@ function veus() {
 /* Mentre dius l'ordre després de «Ei Xavi», l'app no parla: si no, Google sent el gir a sobre de l'ordre
    (a la prova del 16/12: «puja el volum del dia 200 metres mantén-te a la dreta…»). El gir es diu en acabar. */
 let escoltantOrdre = false, girPendent = null;
+/* Fins quan dura (més o menys) la frase que es diu ara. Els avisos «info» (el temps) esperen que acabi: a la prova del 17/12/2026
+   «Compte: pluja» va tallar «Ves cap al nord per…» just en sortir. Els girs, en canvi, parlen de seguida. */
+let parlaFins = 0;
+const perDir = (t) => String(t).replace(/\b([A-Z]{1,3})-(\d+[A-Za-z]?)\b/g, '$1 $2');
 function diu(text, tipus = 'gir') {
   if (silenci || !text) return;
   if (escoltantOrdre && tipus !== 'radar') { girPendent = [text, tipus]; return; }
-  if (AJ.parla === 'res' || (AJ.parla === 'radars' && tipus !== 'radar')) return;
+  if (AJ.parla === 'res' || (AJ.parla === 'radars' && tipus !== 'radar' && tipus !== 'info')) return;
   if (typeof text === 'function') text = enVeu(text);
   if (!text) return;
+  // Noms de carretera: «N-240», «AP-7», «C-31B» es diuen «N 240», «AP 7»… (el guionet no és un «menys»)
+  text = perDir(text);
+  if (tipus === 'info' && Date.now() < parlaFins) { const t = text; setTimeout(() => diu(t, 'info'), parlaFins - Date.now() + 400); return; }
+  parlaFins = Date.now() + 1500 + text.length * 70 / (+AJ.ritme || 1);
   const VLOC = { ca: 'ca-ES', es: 'es-ES', fr: 'fr-FR', en: 'en-GB', eu: 'eu-ES', gl: 'gl-ES' }[llVeu()];
   if (COTXE) { window.XMCotxe.parla(text, +AJ.ritme || 1, VLOC); return; }
   if (NATIU) {
@@ -1173,7 +1191,7 @@ function meteoNav(al, a) {
     const t = falta > 120 ? () => T_('Compte: d\'aquí a {m} minuts trobaràs {t}.', { m: Math.round(falta / 60), t: T_(NOM_METEO[x.tipus]).toLowerCase() })
       : () => T_('Compte: {t} a la ruta.', { t: T_(NOM_METEO[x.tipus]).toLowerCase() });
     toast(ICONA_METEO[x.tipus] + ' ' + t(), 7000);
-    diu(t, 'radar');
+    diu(t, 'info');
     return;
   }
 }
@@ -1561,6 +1579,7 @@ async function comenca(simula) {
     t0: Date.now(), condZero: 0, aturatDes: 0, descansDit: false, aparcaDit: false, aPeu: null,
     bat: AJ.combustible === 'electric' ? autonomia() * AJ.bateria / 100 : null, batRt: null, batAl: 0, carregaDit: false };
   pintaAvisosMapa(nav.avisos);
+  if (nav.radars.some((r) => r.t === 'tram')) console.info('Trams a la ruta:', nav.radars.filter((r) => r.t === 'tram').map((r) => r.id + (r.fiTram ? ' (final)' : ' (inici)') + ' a ' + Math.round(r.al) + ' m').join(', '));
   $('#previsio').hidden = true; document.body.classList.remove('previsio-on', 'explora'); document.body.classList.add('nav');
   setTimeout(() => paraula(true), 3000);
   missatges(true);
@@ -1593,7 +1612,7 @@ function acaba() {
   anima.obj = null; anima.al = null; anima.seguia = false;
   localStorage.removeItem('xm.enCurs');
   tancaProposta(); senyalMeteo('');
-  paraula(false); $('#escolto').hidden = true;
+  paraula(false); setTimeout(() => paraula(true), 1500); $('#escolto').hidden = true;
   missatges(false);
   if (sim) { clearInterval(sim.timer); sim = null; }
   if (nav?.directe) json(API_DIRECTE + '/tanca', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: nav.directe.id, clau: nav.directe.clau }) }, 10000).catch(() => {});
@@ -1903,13 +1922,16 @@ $('#b-ordena').addEventListener('click', ordenaParades);
 let propActiva = null, propT = 0;
 function proposta(o) {
   propActiva = o;
-  $('#prop-titol').textContent = o.titol; $('#prop-nom').textContent = o.nom; $('#prop-det').textContent = o.det || '';
+  $('#prop-titol').textContent = (o.gran && ordreDita ? '«' + ordreDita + '» · ' : '') + o.titol; $('#prop-nom').textContent = o.nom; $('#prop-det').textContent = o.det || '';
   $('#prop-si').textContent = o.si || T_('Ves-hi'); $('#prop-no').textContent = T_('No');
+  $('#proposta').classList.toggle('gran', !!o.gran);
+  if (o.gran) { clearTimeout(respT); $('#resposta').hidden = true; }
   $('#proposta').hidden = false;
-  clearTimeout(propT); propT = setTimeout(tancaProposta, o.ms || 30000);
+  clearTimeout(propT); if (o.ms !== 0) propT = setTimeout(tancaProposta, o.ms || 30000);
 }
 function tancaProposta() { clearTimeout(propT); propActiva = null; const el = document.getElementById('proposta'); if (el) el.hidden = true; }
 $('#prop-no').addEventListener('click', tancaProposta);
+$('#resposta').addEventListener('click', () => { clearTimeout(respT); $('#resposta').hidden = true; });
 $('#prop-si').addEventListener('click', () => { const o = propActiva; tancaProposta(); o?.fer(); });
 
 /** Cada posició de la ruta: quan toca, proposa descansar (cap a les 2 h de conduir) o un aparcament (quan falten 5 min). */
@@ -2267,15 +2289,16 @@ function posicio(p, durada = 1000) {
   if (quan === 'lluny' && AJ.parla === 'tranquil' && !NAV.esSortida(seg)) { nav.dits.add(idx + 1 + ':lluny'); quan = null; }
   if (quan) {
     nav.dits.add(idx + 1 + ':' + quan);
-    if (quan === 'ara') nav.dits.add(idx + 1 + ':aprop'), nav.dits.add(idx + 1 + ':lluny');
-    if (quan === 'aprop') nav.dits.add(idx + 1 + ':lluny');
+    if (quan === 'ara') nav.dits.add(idx + 1 + ':aprop'), nav.dits.add(idx + 1 + ':mig'), nav.dits.add(idx + 1 + ':lluny');
+    if (quan === 'aprop') nav.dits.add(idx + 1 + ':lluny'), nav.dits.add(idx + 1 + ':mig');
+    if (quan === 'mig') nav.dits.add(idx + 1 + ':lluny');
     diu(() => fraseGir(rt, idx, quan, m, vel, al));
   }
   // La veu natural: deixa preparades les frases del gir que ve (així sonen a l'instant, sense esperar)
   if (NATIU && AJ.neural !== false && neuralEstat[idVeu()]?.instalada && nav.prepGir !== idx) {
     nav.prepGir = idx;
     const vv = Math.max(vel, NAV.velPas(rt.passos[idx]) * 0.9), pa = NAV.puntsAvis(vv);
-    const textos = ['ara', 'aprop', 'lluny'].filter((q) => pa[q] && (q === 'ara' || m > pa[q])).map((q) => enVeu(() => fraseGir(rt, idx, q, pa[q], vv, al)));
+    const textos = ['ara', 'aprop', 'mig', 'lluny'].filter((q) => pa[q] && (q === 'ara' || m > pa[q])).map((q) => enVeu(() => fraseGir(rt, idx, q, pa[q], vv, al)));
     NP.neural.precarrega({ idioma: idVeu(), textos, ritme: +AJ.ritme || 1 }).catch(() => {});
   }
   // A punt de passar una sortida que no és la bona: «Aquesta no, és la següent» (uns 6 s abans, com a mínim 120 m)
@@ -2596,33 +2619,53 @@ function avisLimit(rt, al, vel, lim) {
     if (nav.limDits.has(clau)) return;
     nav.limDits.add(clau); nav.limDits.add('lim:' + (Math.round((al + d) / 100) - 1)); nav.limDits.add('lim:' + (Math.round((al + d) / 100) + 1));
     if (vel * 3.6 < l2 + 3) return;   // ja hi vas per sota: no cal dir res
-    diu(() => T_('Atenció: d\'aquí a {d}, límit de {v}.', { d: NAV.distVeu(Math.round(d / 50) * 50, T_, LOC()), v: l2 }), 'radar');
+    diu(() => T_('Atenció: d\'aquí a {d}, límit de {v}.', { d: NAV.distVeu(Math.round(d / 50) * 50, T_, LOC()), v: l2 }), 'info');   // espera que acabi la frase del gir
     return;
   }
 }
 function radars(al, vel) {
   if (!AJ.radars || !nav.radars.length) { $('#radar-avis').hidden = true; return; }
   const avis = vel >= 22 ? 1000 : 500;
-  // Tram de velocitat mitjana en curs
+  // Tram de velocitat mitjana en curs: la mitjana que portes (verda o vermella), el que queda, i fins a quina velocitat pots anar
   if (nav.tram) {
-    const fi = nav.radars.find((r) => r.g === nav.tram.g && r.fiTram);
-    const dt = (Date.now() - nav.tram.t0) / 1000, mitj = dt > 5 ? Math.round(((al - nav.tram.al0) / dt) * 3.6) : 0;
-    if (!fi || al > fi.al + 20) { nav.tram = null; diu(() => T_('Fi del tram de control.'), 'radar'); }
-    else {
+    const tr = nav.tram, fi = nav.radars.find((r) => r.g === tr.g && r.fiTram);
+    const dt = (Date.now() - tr.t0) / 1000, mitj = dt > 5 ? Math.round(((al - tr.al0) / dt) * 3.6) : 0;
+    if (!fi || al > fi.al + 20) {
+      nav.tram = null;
+      diu(() => (mitj ? T_('Fi del tram de control. Mitjana de {v} quilòmetres per hora.', { v: mitj }) : T_('Fi del tram de control.')), 'radar');
+    } else {
+      const v = fi.v, queda = fi.al - al;
+      // Per acabar el tram amb la mitjana dins del límit: la velocitat màxima per a la resta del tram
+      const tMin = v ? (fi.al - tr.al0) / (v / 3.6) : 0, resta = tMin - dt, pots = v && resta > 0 ? Math.round(queda / resta * 3.6) : 0;
+      const massa = v && mitj > v;
+      const consell = !v || !mitj ? '' : massa ? (pots > 0 && pots < v ? T_('afluixa a {p} km/h', { p: pots }) : T_('afluixa')) : '';
       $('#radar-avis').hidden = false;
-      $('#radar-avis').innerHTML = `<span class="r-icona">${RADAR_SVG}</span><div><b>${mitj ? esc(T_('Mitjana {v} km/h', { v: mitj })) : esc(T_('Tram de control'))}</b><small>${esc(T_('Límit {v} · queden {d}', { v: fi.v || '?', d: NAV.distText(fi.al - al, LOC()) }))}</small></div>`;
-      if (mitj && fi.v && mitj > fi.v && !nav.tram.dit) { nav.tram.dit = true; diu(() => T_('Vas massa ràpid per a la mitjana del tram.'), 'radar'); }
+      $('#radar-avis').innerHTML = `<span class="r-icona">${RADAR_SVG}</span><div><b class="${massa ? 'tram-massa' : mitj ? 'tram-be' : ''}">${mitj ? esc(T_('Mitjana {v} km/h', { v: mitj })) : esc(T_('Tram de control'))}</b>`
+        + `<small>${esc([v ? T_('Límit {v}', { v }) : '', T_('queden {d}', { d: NAV.distText(queda, LOC()) }), consell].filter(Boolean).join(' · '))}</small></div>`;
+      // Massa ràpid: s'avisa, i es torna a dir cada minut mentre la mitjana sigui massa alta
+      if (massa && Date.now() - (tr.dit || 0) > 60000) {
+        tr.dit = Date.now();
+        diu(() => (pots > 0 && pots < v ? T_('La mitjana és de {m}. Afluixa a {p} per acabar el tram dins del límit.', { m: mitj, p: pots })
+          : T_('La mitjana és de {m}: vas massa ràpid per al tram.', { m: mitj })), 'radar');
+      }
       return;
     }
   }
-  const r = nav.radars.find((x) => x.al - al > -15 && !(x.t === 'tram' && x.fiTram) && !nav.radarsDits.has(x.id + ':passat'));
-  if (!r) { $('#radar-avis').hidden = true; return; }
-  const m = r.al - al;
-  if (m < -10) {   // l'acabem de passar
+  // L'acabem de passar (d'una posició a la següent es poden fer 30 m o més: no n'hi ha prou de mirar els darrers metres)
+  const ps = nav.radars.find((x) => x.al <= al - 10 && x.al > al - 2000 && !(x.t === 'tram' && x.fiTram) && !nav.radarsDits.has(x.id + ':passat'));
+  if (ps) {
+    const r = ps;
     nav.radarsDits.add(r.id + ':passat');
-    if (r.t === 'tram') nav.tram = { g: r.g, al0: r.al, t0: Date.now() };
+    if (r.t === 'tram' && nav.radars.some((x) => x.g === r.g && x.fiTram && x.al > al)) {
+      // L'hora d'entrada al tram: la d'ara menys el que s'ha trigat a fer els metres des del radar
+      nav.tram = { g: r.g, al0: r.al, t0: Date.now() - ((al - r.al) / Math.max(vel, 5)) * 1000 };
+      diu(() => (r.v ? T_('Comença el tram de control. Mitjana màxima {v}.', { v: r.v }) : T_('Comença el tram de control.')), 'radar');
+    }
     $('#radar-avis').hidden = true; return;
   }
+  const r = nav.radars.find((x) => x.al - al > -10 && !(x.t === 'tram' && x.fiTram) && !nav.radarsDits.has(x.id + ':passat'));
+  if (!r) { $('#radar-avis').hidden = true; return; }
+  const m = r.al - al;
   if (m > avis) { $('#radar-avis').hidden = true; return; }
   const fr = r.c === 'FR';
   const nom = fr ? T_('Zona de control') : r.t === 'tram' ? T_('Tram de control') : T_('Radar');
@@ -2971,7 +3014,7 @@ async function vesDirecte(l) {
   toast(T_('No he trobat cap ruta fins a {n}.', { n: l.nom || '' }), 5000);
   return false;
 }
-const respon = (f) => { toast(f(), 5000); diu(f, 'radar'); };
+const respon = (f) => { resposta(f()); diu(f, 'radar'); };
 /* L'última llista que s'ha dit per veu (hotels, parades, aparcaments, contactes): per «el segon», «una altra»… */
 let LLISTA = null;
 const llista = (tipus, items, idx = -1, extra = {}) => { LLISTA = { tipus, items, idx, t: Date.now(), ...extra }; };
@@ -2992,6 +3035,7 @@ async function triaLlista(o, respon) {
   if (!x) { respon(() => T_('No n\'hi ha cap altre.')); return; }
   L.t = Date.now();
   if (L.tipus === 'truca') { L.idx = i; return ordreSenseRuta({ accio: 'truca', q: x }); }
+  if (L.tipus === 'avisa') { L.idx = i; return ordreSenseRuta({ accio: 'avisa', q: x, text: L.text }); }
   if (L.tipus === 'hotels') {
     L.idx = i;
     if (nav) { respon(() => T_('Canvio la destinació: {n}.', { n: x.nom })); vesDirecte({ nom: x.nom, lon: x.lon, lat: x.lat, lloc: x.lloc || '' }); }
@@ -3027,8 +3071,49 @@ async function pregunta(o, text) {
 
 /** Ordres de veu que també valen sense ruta (i les que, sense ruta, només poden dir-ho). */
 async function ordreSenseRuta(o) {
-  const respon = (f) => { toast(f(), 5000); diu(f, 'radar'); };
+  const respon = (f) => { resposta(f()); diu(f, 'radar'); };
   switch (o.accio) {
+    case 'onSoc': {
+      const p = posActual();
+      if (!p) { respon(() => T_('Encara no sé on ets: espera que el GPS trobi la posició.')); return; }
+      const via = nav ? $('#via-actual').textContent.trim() : '';
+      let lloc = '';
+      try {
+        const j = await json(`https://photon.komoot.io/reverse?lat=${p.lat.toFixed(5)}&lon=${p.lon.toFixed(5)}&limit=1`, {}, 6000);
+        const q = j?.features?.[0]?.properties || {};
+        const carrer = [q.street || (q.osm_key === 'highway' ? q.name : ''), q.housenumber].filter(Boolean).join(' ');
+        lloc = [via && !carrer ? '' : carrer, q.city || q.town || q.village || q.locality || q.district || q.county].filter(Boolean).join(', ');
+      } catch {}
+      if (via && lloc) respon(() => T_('Ets a {via}, a prop de {lloc}.', { via, lloc }));
+      else if (lloc || via) respon(() => T_('Ets a {lloc}.', { lloc: lloc || via }));
+      else respon(() => T_('Ara no puc saber el nom del lloc: em cal internet.'));
+      return;
+    }
+    case 'avisa': {
+      if (!NATIU) { respon(() => T_('Això només es pot fer a l\'app del mòbil.')); return; }
+      let r;
+      try { r = await NP.sistema.truca({ nom: o.q, nomes: true }); } catch { respon(() => T_('No he pogut enviar el missatge.')); return; }
+      if (r.permis === false) { respon(() => T_('Per enviar missatges, accepta a la pantalla el permís de contactes, i torna-m\'ho a dir.')); return; }
+      if (r.cap) { respon(() => T_('No he trobat {n} als contactes.', { n: o.q })); return; }
+      if (r.dubte) {
+        llista('avisa', r.dubte, -1, { text: o.text });
+        respon(() => T_('Tens {l}. Quin vols? Digues «el primer», «el segon» o el nom complet.', { l: r.dubte.join(', ') }));
+        return;
+      }
+      const ps = await NP.sistema.sms({}).catch(() => null);
+      if (ps?.permis === false) { respon(() => T_('Per enviar missatges, accepta a la pantalla el permís, i torna-m\'ho a dir.')); return; }
+      // El text: el que has dit i, si vas amb ruta, l'hora d'arribada
+      let text = o.text ? o.text.charAt(0).toUpperCase() + o.text.slice(1) + '.' : '';
+      if (nav) {
+        const a = NAV.arribada(nav.rt, nav.pr ? nav.pr.al : 0);
+        text = (text ? text + ' ' : '') + T_('Arribaré cap a les {h}.', { h: hora(a.hora) });
+      }
+      if (!text) text = T_('Ara condueixo. Et dic alguna cosa aviat.');
+      pregunta({ titol: T_('Missatge (SMS)'), nom: r.nom, det: text, si: T_('Envia'), ms: 15000,
+        fer: () => NP.sistema.sms({ num: r.num, text }).then(() => toast(T_('Missatge enviat a {n}.', { n: r.nom }), 4000)).catch(() => respon(() => T_('No he pogut enviar el missatge.'))) },
+        () => T_('Envio a {n}: {t} D\'acord?', { n: r.nom, t: text }));
+      return;
+    }
     case 'truca': {
       if (!NATIU) { respon(() => T_('Això només es pot fer a l\'app del mòbil.')); return; }
       let r;
@@ -3122,7 +3207,7 @@ async function hotelsDesti() {
   respon(() => T_('Hotels a prop de la destinació: {l}. Per anar-hi, digues «el primer», «el segon» o el nom.', { l: r.map(textHotel).join('; ') }));
 }
 /** Ordres de veu (micròfon o «Ei Xavi»). Fora de la ruta, qualsevol text és una cerca; durant la ruta, les ordres. */
-async function ordreVeu(t) {
+async function ordreVeu(t, xavi = false) {
   if (WA.dialeg) return dialegMissatge(t || '');
   if (propActiva) {
     const r = sensAccents(t);
@@ -3134,9 +3219,10 @@ async function ordreVeu(t) {
   if (o.accio === 'tria') return triaLlista(o, respon);
   if (fresca && LLISTA.tipus === 'parada' && o.accio === 'parada' && o.cat === LLISTA.cat && Date.now() - LLISTA.t < 90000) return triaLlista({ n: -1 }, respon);
   if (fresca && LLISTA.tipus === 'truca' && o.accio === 'desti' && !o.verb) o = { accio: 'truca', q: o.q };
+  if (fresca && LLISTA.tipus === 'avisa' && o.accio === 'desti' && !o.verb) o = { accio: 'avisa', q: o.q, text: LLISTA.text };
   const desat = (l, nom) => {
     if (!l) { respon(() => T_('Encara no has desat {n}.', { n: T_(nom) })); return; }
-    if (nav) { respon(() => T_('Canvio la destinació: {n}.', { n: l.nom })); vesDirecte(l); } else previsio({ ...l });
+    if (nav || xavi) { respon(() => (nav ? T_('Canvio la destinació: {n}.', { n: l.nom }) : T_('Anem a {n}.', { n: l.nom }))); vesDirecte(l); } else previsio({ ...l });
   };
   // Sense internet no es poden buscar llocs ni calcular rutes noves: millor dir-ho clar que «no he trobat…»
   if (!navigator.onLine && nav && ['desti', 'casa', 'feina', 'parada'].includes(o.accio) && (o.accio === 'parada' || !paquetRutes([[posActual().lon, posActual().lat]]))) {
@@ -3148,8 +3234,10 @@ async function ordreVeu(t) {
   if (o.accio === 'feina') return desat(LLOCS.feina, 'Feina');
   // Ordres que no depenen d'anar amb ruta: sense ruta no s'han de buscar com si fossin un lloc
   const SENSE_RUTA = ['truca', 'musica', 'volum', 'silenci', 'parla', 'informa', 'aparca', 'evita', 'queHiHa', 'recalcula', 'meteo', 'hotels', 'acaba', 'temps'];
+  if (o.accio === 'onSoc' || o.accio === 'avisa') return ordreSenseRuta(o);
   if (!nav && SENSE_RUTA.includes(o.accio)) return ordreSenseRuta(o);
-  if (!nav) {
+  // Sense ruta, amb «Ei Xavi» (al cotxe): «porta'm a…» surt directament, sense haver de tocar la pantalla
+  if (!nav && !(xavi && o.accio === 'desti' && o.verb)) {
     const pref = LLOCS.pref.find((l) => sensAccents(l.nom || '') === sensAccents(o.q || t));
     if (pref) { previsio({ ...pref }); return; }
     $('#cerca').value = o.accio === 'desti' ? o.q : t; mostraDesats(); amagaDesats(); cerca(true);
@@ -3235,24 +3323,37 @@ async function ordreVeu(t) {
     case 'desti': {
       if (!o.verb) { respon(() => T_('No t\'he entès. Pots dir, per exemple, «porta\'m a Tarragona».')); return; }
       const pref = LLOCS.pref.find((l) => sensAccents(l.nom || '') === sensAccents(o.q));
-      if (pref) { respon(() => T_('Canvio la destinació: {n}.', { n: pref.nom })); vesDirecte(pref); return; }
+      if (pref) { respon(() => (nav ? T_('Canvio la destinació: {n}.', { n: pref.nom }) : T_('Anem a {n}.', { n: pref.nom }))); vesDirecte(pref); return; }
       const c = jo ? { lat: jo.lat, lng: jo.lon } : map.getCenter(), q = netejaNum(o.q);
       let l = [];
       if (!navigator.onLine) { try { l = await cercaLocal(q, c); } catch {} }
       else { try { l = await cercaPhoton(q, c); } catch { try { l = await cercaNominatim(q, c); } catch { try { l = await cercaLocal(q, c); } catch {} } } l = await ambPortals(q, c, l); } l = await ambOverture(q, c, l);
       if (!l.length) { respon(() => T_('No he trobat {q}.', { q: o.q })); return; }
-      respon(() => T_('Canvio la destinació: {n}.', { n: [l[0].nom, l[0].lloc.split(',')[0]].filter(Boolean).join(', ') }));
-      if (!(await vesDirecte(l[0]))) respon(() => T_('No s\'ha pogut calcular la ruta.'));
+      {
+        // Cartell gran i fix fins que dius «sí» o «no» (o el toques): així es pot mirar amb calma si és el lloc bo
+        const d = l[0], nn = [d.nom, (d.lloc || '').split(',')[0]].filter(Boolean).join(', ');
+        const p = posActual(), m = p && d.lat != null ? NAV.dist([p.lon, p.lat], [d.lon, d.lat]) : null;
+        const det = [d.lloc, m != null ? NAV.distText(m, LOC()) : ''].filter(Boolean).join(' · ');
+        pregunta({ titol: nav ? T_('Vols canviar la destinació?') : T_('Vols anar-hi?'), nom: d.nom || nn, det, si: T_('Sí, ves-hi'), gran: true, ms: 0,
+          fer: async () => { respon(() => (nav ? T_('Canvio la destinació: {n}.', { n: nn }) : T_('Anem a {n}.', { n: nn }))); if (!(await vesDirecte(d))) respon(() => T_('No s\'ha pogut calcular la ruta.')); } },
+          () => (nav ? T_('He trobat {n}. Vols canviar la destinació?', { n: nn }) : T_('He trobat {n}. Hi anem?', { n: nn })));
+      }
       return;
     }
     default: respon(() => T_('No t\'he entès.'));
   }
 }
 /* «Ei Xavi» (APK): Vosk escolta la paraula mentre es navega; l'ordre la reconeix el mòbil i la fa ordreVeu. */
-let paraulaOn = false;
+let paraulaOn = false, alCotxeAra = false;
+// Al cotxe (Android Auto o el Bluetooth del cotxe), «Ei Xavi» escolta encara que no hi hagi cap ruta
+if (NATIU && NP.sistema?.alCotxe) {
+  const miraCotxe = () => NP.sistema.alCotxe().then((r) => { alCotxeAra = !!r?.cotxe; if (!nav) paraula(alCotxeAra); }).catch(() => {});
+  setTimeout(miraCotxe, 4000); setInterval(miraCotxe, 15000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) miraCotxe(); });
+}
 function paraula(on) {
   if (!NATIU || !NP.escolta) return;
-  on = on && AJ.paraula && !!nav;
+  on = on && AJ.paraula && (!!nav || alCotxeAra);
   if (on === paraulaOn) return;
   paraulaOn = on;
   if (on) NP.escolta.comenca({ idioma: llVeu(), titol: T_('Escoltant «Ei Xavi»'), pantallaApagada: true }).catch((e) => {
@@ -3268,7 +3369,7 @@ if (NATIU && NP.escolta) {
     escoltantOrdre = false;
     if (girPendent) { const [t, tp] = girPendent; girPendent = null; setTimeout(() => diu(t, tp), r?.text ? 2500 : 0); }
     if (WA.dialeg) { dialegMissatge(r?.text || ''); return; }
-    if (r?.text) ordreVeu(r.text);
+    if (r?.text) { ordreDita = r.text; ordreVeu(r.text, true); }
     else if (nav) toast(T_('No t\'he sentit.'), 3000);
   });
 }

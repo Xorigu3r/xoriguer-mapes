@@ -53,7 +53,7 @@ prova('frases de veu, estil Apple Maps', () => {
   const i = rt.passos.findIndex((p) => p.nom === 'Pla de Palau'), gir = rt.passos[i];
   assert.equal(NAV.frase(gir, 200, 'aprop', null, 'ca'), 'D\'aquí a 200 metres, gira a la dreta.');
   assert.equal(NAV.frase(gir, 0, 'ara', null, 'ca', rt.passos[i + 1]), 'Al semàfor, gira a la dreta cap a Pla de Palau.');
-  assert.equal(NAV.frase(gir, 0, 'ara', null, 'ca', { ...rt.passos[i + 1], ini: gir.ini + 100 }), 'Al semàfor, gira a la dreta cap a Pla de Palau, i després gira a l\'esquerra.');
+  assert.equal(NAV.frase(gir, 0, 'ara', null, 'ca', { ...rt.passos[i + 1], ini: gir.ini + 100 }), 'Al semàfor, gira a la dreta, i després gira a l\'esquerra.');
   assert.equal(NAV.frase(gir, 200, 'aprop', null, 'ca', null, 1), 'Al proper semàfor, gira a la dreta.');
   assert.equal(NAV.frase(gir, 200, 'aprop', null, 'ca', null, 2), 'Al segon semàfor, gira a la dreta.');
   assert.equal(NAV.frase(gir, 400, 'aprop', null, 'ca', null, 3), 'D\'aquí a 400 metres, gira a la dreta.');

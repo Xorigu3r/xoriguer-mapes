@@ -539,6 +539,7 @@ public class EscoltaPlugin extends Plugin {
         final boolean tub = ambTub;
         final ParcelFileDescriptor llegirF = llegir;
         googleParla = false;
+        darrerParcial = "";
         google = SpeechRecognizer.createSpeechRecognizer(getContext());
         google.setRecognitionListener(new RecognitionListener() {
             @Override public void onReadyForSpeech(Bundle b) { if (bipQuanLlest) { bipQuanLlest = false; bip(); } Log.i(TAG, "Google a punt en " + (SystemClock.elapsedRealtime() - tSentit) + " ms" + (tub ? " (tub)" : " (micròfon)")); }
@@ -546,7 +547,10 @@ public class EscoltaPlugin extends Plugin {
             @Override public void onRmsChanged(float v) {}
             @Override public void onBufferReceived(byte[] b) {}
             @Override public void onEndOfSpeech() {}
-            @Override public void onPartialResults(Bundle b) {}
+            @Override public void onPartialResults(Bundle b) {
+                ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (r != null && !r.isEmpty() && r.get(0) != null && !r.get(0).trim().isEmpty()) darrerParcial = r.get(0);
+            }
             @Override public void onEvent(int t, Bundle b) {}
             @Override public void onError(int e) {
                 Log.i(TAG, "Google error " + e + (tub ? " (tub)" : ""));
@@ -578,6 +582,7 @@ public class EscoltaPlugin extends Plugin {
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, getContext().getPackageName());
         i.putExtra("android.speech.extra.SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS", 1200);
+        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
         if (tub) {
             i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, llegir);
             i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1);
@@ -585,6 +590,15 @@ public class EscoltaPlugin extends Plugin {
             i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SR);
         }
         try { google.startListening(i); } catch (Exception e) { Log.e(TAG, "google", e); acabaOrdre("", "error"); return; }
+        // Amb música, Google pot no trobar mai el final de la frase (a la prova del 17/12/2026 va esperar 43 s). Com a molt 8 s:
+        // llavors li diem que pari i, si encara no respon, fem servir el que ja havia entès.
+        final SpeechRecognizer aquest = google;
+        main.postDelayed(() -> {
+            if (!ordre || google != aquest) return;
+            Log.i(TAG, "ordre massa llarga: paro d'escoltar");
+            try { aquest.stopListening(); } catch (Exception ignored) {}
+            main.postDelayed(() -> { if (ordre && google == aquest) acabaOrdre(darrerParcial, darrerParcial.isEmpty() ? "temps" : null); }, 1500);
+        }, 8000);
         // Si al cap de 3 s el tub no el llegeix ningú (s'acumula), aquest mòbil no l'admet: micròfon
         if (tub) main.postDelayed(() -> {
             LinkedBlockingQueue<byte[]> c = tubCua;
@@ -659,6 +673,8 @@ public class EscoltaPlugin extends Plugin {
             estat();
         });
     }
+
+    private volatile String darrerParcial = "";
 
     private void paraGoogle() {
         if (google != null) { try { google.cancel(); google.destroy(); } catch (Exception ignored) {} google = null; }

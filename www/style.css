@@ -144,6 +144,8 @@ body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; 
 .radar-avis .r-icona svg { width: 40px; height: 40px; }
 .radar-avis b { font-size: 1.25rem; }
 .radar-avis small { color: var(--text-carta2); }
+.radar-avis b.tram-be { color: #34C759; }
+.radar-avis b.tram-massa { color: #FF3B30; }
 
 .arribada { display: flex; align-items: center; padding: 12px 14px 12px 22px; gap: 6px; }
 .arr-xifra { flex: 1; }
@@ -156,7 +158,9 @@ body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; 
 .b-fi { flex: none; width: 48px; height: 48px; border-radius: 50%; background: #FF3B30; color: #fff; display: grid; place-items: center; margin-right: 8px; box-shadow: 0 2px 6px rgba(0,0,0,.25); }
 .b-fi svg { width: 24px; height: 24px; }
 .b-fi:active { filter: brightness(.9); }
-#b-veu.mut { background: #fff; color: #DD3B3F; }   /* veu apagada: botó blanc amb l'altaveu ratllat en vermell */
+/* Botó de l'altaveu: verd si la veu parla, vermell si està apagada (es veu d'un cop d'ull) */
+#b-veu { background: #34C759; color: #fff; }
+#b-veu.mut { background: #FF3B30; color: #fff; }
 .menu-nav { display: flex; flex-direction: column; padding: 6px; }
 .menu-b { padding: 14px 16px; text-align: left; font-size: 20px; border-radius: 14px; }
 .menu-b:active { background: rgba(255,255,255,.08); }
@@ -251,6 +255,14 @@ body:not(.explora) .cerca-caixa, body.previsio-on .cerca-caixa { display: none; 
 .desti { width: 34px; height: 34px; border-radius: 50%; background: #FF3B30; border: 3px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,.35); display: grid; place-items: center; }
 .desti::after { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #fff; }
 
+/* Resposta de «Ei Xavi»: gran i al mig, per poder-la llegir des del seient (es tanca sola o tocant-la) */
+.resposta { position: fixed; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 33; width: min(560px, calc(100vw - 28px));
+  background: #FFFFFF; color: #1C1C1E; border-radius: 22px; padding: 20px 22px; box-shadow: 0 8px 30px rgba(0,0,0,.35); border: 3px solid #0A84FF;
+  display: flex; flex-direction: column; gap: 8px; text-align: center; }
+.resposta[hidden] { display: none; }
+.resposta small { font-size: 1.15rem; color: #6C6C70; }
+.resposta small:empty { display: none; }
+.resposta b { font-size: 1.75rem; line-height: 1.25; }
 .toast { position: fixed; left: 50%; bottom: calc(120px + var(--inf)); transform: translateX(-50%); z-index: 30; background: var(--carta); color: #fff; border-radius: 14px; padding: 11px 18px; max-width: 90vw; text-align: center; }
 
 /* ---------------- Ajustos (pàgina de l'app: blau pissarra) ---------------- */
@@ -417,6 +429,13 @@ body.natiu .nomes-natiu-flex { display: flex !important; }
 /* Propostes (descans, aparcament, trajecte de cada dia): durant la ruta, per sobre de la targeta d'arribada */
 .proposta .rep-text small + b + small { color: #1C1C1E; font-size: .9rem; }
 .nav .proposta { bottom: calc(112px + var(--inf)); z-index: 32; }
+/* Confirmació d'una destinació dita amb la veu: gran i fixa fins que es respon */
+.proposta.gran { flex-wrap: wrap; padding: 18px; gap: 12px; border: 3px solid #0A84FF; }
+.proposta.gran .rep-text { flex: 1 1 100%; }
+.proposta.gran .rep-text small:first-child { font-size: 1.05rem; color: #0A84FF; font-weight: 700; }
+.proposta.gran .rep-text b { font-size: 1.6rem; line-height: 1.2; }
+.proposta.gran .rep-text small + b + small { font-size: 1.1rem; }
+.proposta.gran button { flex: 1; font-size: 1.3rem; padding: 16px; }
 @media (min-width: 700px) { .nav .proposta { left: auto; right: 12px; transform: none; bottom: calc(64px + var(--inf)); width: min(440px, calc(100vw - 430px)); } }
 .rep-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .rep-text small { color: #6E6E73; font-size: .9rem; }

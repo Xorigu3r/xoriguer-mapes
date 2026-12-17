@@ -55,6 +55,16 @@
   }
 
   /** Resposta de Valhalla (format osrm) → model propi. */
+  // OpenStreetMap a vegades dona el nom repetit en trossos («Carretera Bilbao; Tarragona; Carretera Bilbao - Tarragona»):
+  // ens quedem amb el tros més llarg i treiem els que ja hi són a dins.
+  function netejaNom(n) {
+    const t = [...new Set(String(n || '').split(';').map((x) => x.trim()).filter(Boolean))];
+    if (t.length < 2) return t[0] || '';
+    const ord = t.slice().sort((a, b) => b.length - a.length);
+    const queden = ord.filter((x, i) => !ord.slice(0, i).some((y) => y.toLowerCase().includes(x.toLowerCase())));
+    return queden.slice(0, 2).join(' / ');
+  }
+
   function model(resp, limitsEdges) {
     const r = resp.routes[0];
     const pts = descodifica(r.geometry);
@@ -73,7 +83,7 @@
       passos.push({
         ini, fi: ini + s.distance, s: s.duration,
         tipus: m.type, mod: m.modifier || '', sortida: m.exit || 0, loc: m.location,
-        nom: s.name || '', ref: s.ref || '', dest: d, exit: s.exits || '',
+        nom: netejaNom(s.name), ref: s.ref || '', dest: d, exit: s.exits || '',
         // Seguir recte quan la via només canvia de nom: es mostra però no es diu (com Apple Maps).
         mut: (m.type === 'new name' || m.type === 'continue') && (!m.modifier || m.modifier === 'straight'),
         carrils: carr ? carr.lanes.map((l) => ({ dir: l.indications || [], bo: !!l.valid, act: !!l.active, usa: l.valid_indication || '' })) : null,
@@ -304,12 +314,18 @@
    *  - ara: l'acció i on vas, i si la maniobra següent ve de seguida, «i després...» («Gira a la dreta cap a Pau Claris, i després
    *    gira a l'esquerra.») */
   function frase(p, m, on, t, loc, seg, sem, abans = 0) {
+    if (on === 'mig') {   // a 1 km a l'autopista: només el carril
+      const c = fraseCarrils(p.carrils, t) || T(t, /left/.test(p.mod || '') ? "Posa't al carril de l'esquerra per sortir" : "Posa't al carril de la dreta per sortir");
+      return T(t, 'D\'aquí a {d}, {accio}', { d: distVeu(m, t, loc), accio: minuscula(c) }) + '.';
+    }
     if (p.tipus === 'arrive') {
       return (on === 'ara' ? accio(p, t) : T(t, 'D\'aquí a {d}, {accio}', { d: distVeu(m, t, loc), accio: T(t, p.parada ? 'arribaràs a la parada' : 'arribaràs a la destinació') })) + '.';
     }
     const llocs = p.dest.llocs.length ? p.dest.llocs.slice(0, 2).join(', ') : p.dest.refs[0] || '';
     const via = p.nom || (p.ref || '').split(';')[0];
-    const cua = on === 'aprop' || p.tipus === 'depart' ? ''
+    // Si la maniobra següent ve de seguida, sense el nom del carrer: a ciutat no hi hauria temps de dir-ho tot abans del gir
+    const seguit = on === 'ara' && seg && seg.ini - p.ini < 150;
+    const cua = on === 'aprop' || p.tipus === 'depart' || seguit ? ''
       : llocs ? ' ' + T(t, 'en direcció a {lloc}', { lloc: llocs })
       : via ? ' ' + T(t, 'cap a {lloc}', { lloc: via }) : '';
     const q = on !== 'ara' ? quinsCarrils(p.carrils) : null;
@@ -341,8 +357,9 @@
   }
   /** Distàncies on s'avisa d'un pas segons la velocitat (m/s): una de lluny, una a prop i la del moment. */
   function puntsAvis(v) {
-    const ara = Math.max(35, v * 4.5);
-    if (v >= 22) return { lluny: 2000, aprop: 600, ara };   // autopista i autovia (> ~80 km/h)
+    // «Ara» una mica abans: la veu tarda ~1 s a començar i la frase ha d'acabar abans del gir
+    const ara = Math.max(45, v * 6);
+    if (v >= 22) return { lluny: 2000, mig: 1000, aprop: 600, ara };   // autopista i autovia (> ~80 km/h); «mig» només per al carril
     if (v >= 13) return { lluny: 800, aprop: 300, ara };    // carretera
     return { lluny: 0, aprop: 200, ara };                   // ciutat
   }
@@ -350,11 +367,14 @@
   function avisToca(p, idx, m, v, dits) {
     if (p.mut) return null;
     const pa = puntsAvis(v);   // v: velocitat amb què ens hi acostem (la del cotxe o la prevista del tram on som)
-    for (const on of ['ara', 'aprop', 'lluny']) {
+    // A 1 km, a l'autopista, només si cal canviar de carril (o és una sortida): «D'aquí a 1 quilòmetre, posa't al carril de la dreta.»
+    const ambMig = pa.mig && p.tipus !== 'arrive' && (quinsCarrils(p.carrils) || esSortida(p));
+    for (const on of ['ara', 'aprop', 'mig', 'lluny']) {
       const lim = pa[on];
-      if (!lim || dits.has(idx + ':' + on)) continue;
+      if (!lim || dits.has(idx + ':' + on) || (on === 'mig' && !ambMig)) continue;
       // Només si encara té sentit: per a 'lluny' i 'aprop', hem de ser a prop de la distància (no a la meitat de camí).
-      if (m <= lim && (on === 'ara' || m > pa.ara * 1.5) && (on !== 'lluny' || m > pa.aprop * 1.6)) return on;
+      if (m <= lim && (on === 'ara' || m > pa.ara * 1.5) && (on !== 'lluny' || m > (ambMig ? pa.mig * 1.3 : pa.aprop * 1.6))
+        && (on !== 'mig' || m > pa.aprop * 1.3)) return on;
     }
     return null;
   }
@@ -368,12 +388,15 @@
     const marge = 0.002;
     const cand = radars.filter((r) => r.lon > bx0 - marge && r.lon < bx1 + marge && r.lat > by0 - marge && r.lat < by1 + marge);
     if (!cand.length) return out;
+    const lluny = [];
     for (const r of cand) {
       const pr = progres(rt, [r.lon, r.lat]);
-      if (pr.d > 35) continue;
+      if (pr.d > 35) { if (r.t === 'tram' && pr.d <= 120) lluny.push({ ...r, al: pr.al }); continue; }
       if (r.d != null && difAngle(r.d, pr.rumb) > 60) continue;
       out.push({ ...r, al: pr.al });
     }
+    // L'altre extrem d'un tram pot quedar una mica més lluny de la línia de la ruta (autovia de dues calçades): fins a 120 m
+    for (const r of lluny) if (out.some((x) => x.g === r.g) && !out.some((x) => x.id === r.id)) out.push(r);
     out.sort((a, b) => a.al - b.al);
     // Trams: el primer punt que es troba és l'inici i el segon, el final.
     const vistos = new Map();
@@ -709,6 +732,18 @@
     if (O.parla.test(n) || O.parlaAlt.test(n)) return { accio: 'parla' };
     if (O.recalcula.test(n)) return { accio: 'recalcula' };
     if (O.queHiHa.test(n)) return { accio: 'queHiHa' };
+    // «On soc?»
+    if (/^(on|a on) (soc|estic|som|estem)\b|^(donde|adonde|en donde) (estoy|estamos)\b|^where (am i|are we)\b|^ou (suis je|je suis|sommes nous|est ce que je suis|on est)\b|^non (nago|gaude)\b|^onde (estou|estamos)\b/.test(n)) return { accio: 'onSoc' };
+    // «Avisa la Maria que arribo tard», «envia un missatge al Joan», «dile a mamá que llego tarde»
+    const av = n.match(/^(avisa|avisi|avisar|avisa li|envia li un missatge|envia (un )?missatge|escriu|escriu li|digues|digues li|dile|avisale|manda (un )?mensaje|envia (un )?mensaje|escribe|escribele|tell|text|message|send (a )?message to|previens|dis|envoie (un )?message|abisatu|esaiozu|dille|escribelle)\s+(.+)$/);
+    if (av) {
+      let r = av[av.length - 1].trim();
+      for (let i = 0; i < 2; i++) r = r.replace(/^(a la|a l|al|als|a|la|el|en|na|to|au|a)\s+/, '');
+      const m2 = r.match(/^(.+?)\s+(que|q|that|qu|ke|i digues|y dile)\s+(.+)$/);
+      const nom = (m2 ? m2[1] : r).trim(), txt = m2 ? m2[3].trim() : '';
+      if (nom && !/^(quant|quan|a quina|on|cuanto|cuando|a que hora|donde|how|when|where|what|combien|quand|ou|noiz|non|zenbat|canto|cando|onde)\b/.test(nom)
+        && !/^(d|de|del|dels|accident|obres|obra|control|un accident|una obra|un control|un|una)\b/.test(nom)) return { accio: 'avisa', q: nom, text: txt };
+    }
     const inf = n.match(O.informa);
     if (inf && (inf[1] || inf[2] || n === inf[3])) {
       const w = inf[3];

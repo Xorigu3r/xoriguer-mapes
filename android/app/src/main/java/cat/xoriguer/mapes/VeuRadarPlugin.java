@@ -224,6 +224,13 @@ public class VeuRadarPlugin extends Plugin {
         // Automàtic: si el mòbil fa sonar música pel Bluetooth del cotxe, la veu va com la música i la música s'abaixa
         // (no es talla ni cal obrir la «trucada», que tarda). Si no sona res del mòbil (ràdio del cotxe), com una trucada.
         if ("auto".equals(sortida)) sortida = triaAuto();
+        // «Com una trucada» només quan no hi ha cap altre camí: amb Android Auto, música sonant o Bluetooth de música, la trucada
+        // talla la música, el cotxe mostra la pantalla de trucada i la veu arriba ~2 s tard (prova del 17/12/2026). I sense cap
+        // Bluetooth de veu, sonaria per l'auricular del mòbil (gairebé no se sent): llavors, l'altaveu.
+        if ("trucada".equals(sortida)) {
+            if (modeCotxe() || am.isMusicActive() || hiHaA2dp() || hiHaSortidaExterna()) sortida = "multimedia";
+            else if (!hiHaBluetoothVeu()) sortida = "altaveu";
+        }
         final String ruta = sortida;
         android.util.Log.i("XMVeu", "avís (" + ruta + "): " + text);   // per poder revisar després què ha dit i quan
 

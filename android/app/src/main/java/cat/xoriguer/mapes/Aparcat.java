@@ -50,6 +50,8 @@ public class Aparcat extends BroadcastReceiver {
         BluetoothDevice d = in.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
         if (!esCotxe(c, d)) return;
         SharedPreferences p = prefs(c);
+        if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(in.getAction())) p.edit().putBoolean("btCotxe", true).apply();
+        if (BluetoothDevice.ACTION_ACL_DISCONNECTED.equals(in.getAction())) p.edit().putBoolean("btCotxe", false).apply();   // per a «Ei Xavi» sense ruta
         if (BluetoothDevice.ACTION_ACL_CONNECTED.equals(in.getAction())) {
             long ara = System.currentTimeMillis();
             boolean rebot = ara - p.getLong("connectat", 0) < 15 * 60000;   // el Bluetooth es torna a connectar sovint: un cop

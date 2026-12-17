@@ -209,6 +209,39 @@ public class SistemaPlugin extends Plugin {
         r.put("fet", true); r.put("nom", nomReal.get(id)); call.resolve(r);
     }
 
+    /** alCotxe(): { cotxe } si el mòbil és al cotxe (Android Auto o el Bluetooth del cotxe connectat). Per a «Ei Xavi» sense ruta. */
+    @PluginMethod
+    public void alCotxe(PluginCall call) {
+        Context c = getContext();
+        boolean aa = false;
+        try {
+            android.app.UiModeManager um = (android.app.UiModeManager) c.getSystemService(Context.UI_MODE_SERVICE);
+            aa = um != null && um.getCurrentModeType() == android.content.res.Configuration.UI_MODE_TYPE_CAR;
+        } catch (RuntimeException ignored) { }
+        JSObject r = new JSObject();
+        r.put("cotxe", aa || Aparcat.prefs(c).getBoolean("btCotxe", false));
+        r.put("aa", aa);
+        call.resolve(r);
+    }
+
+    /** sms({ num, text }): envia un SMS (després del «sí» de la persona). Sense el permís, el demana i torna { permis: false }. */
+    @PluginMethod
+    public void sms(PluginCall call) {
+        Context c = getContext();
+        if (c.checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            if (getActivity() != null) getActivity().requestPermissions(new String[]{Manifest.permission.SEND_SMS}, 7316);
+            JSObject r = new JSObject(); r.put("permis", false); call.resolve(r); return;
+        }
+        String num = call.getString("num"), text = call.getString("text", "");
+        if (num == null || num.isEmpty() || text.isEmpty()) { JSObject r = new JSObject(); r.put("permis", true); call.resolve(r); return; }   // només mirar el permís
+        try {
+            android.telephony.SmsManager sm = Build.VERSION.SDK_INT >= 31 ? c.getSystemService(android.telephony.SmsManager.class) : android.telephony.SmsManager.getDefault();
+            sm.sendMultipartTextMessage(num, null, sm.divideMessage(text), null, null);
+            android.util.Log.i("XMSistema", "SMS enviat (" + text.length() + " lletres)");
+        } catch (Exception e) { call.reject(String.valueOf(e)); return; }
+        JSObject r = new JSObject(); r.put("fet", true); call.resolve(r);
+    }
+
     @PluginMethod
     public void pendent(PluginCall call) {
         JSObject r = new JSObject();
