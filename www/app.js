@@ -2,7 +2,7 @@
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import { estil, posaEscuts, RUTA } from './estil.js';
 
-export const VERSIO = '0.8.25';
+export const VERSIO = '0.8.27';
 const NAV = window.NAV, I18N = window.I18N;
 const T_ = (s, v) => I18N.t(s, v);
 const $ = (s) => document.querySelector(s);
@@ -493,6 +493,14 @@ function veus() {
 /* Mentre dius l'ordre després de «Ei Xavi», l'app no parla: si no, Google sent el gir a sobre de l'ordre
    (a la prova del 16/12: «puja el volum del dia 200 metres mantén-te a la dreta…»). El gir es diu en acabar. */
 let escoltantOrdre = false, girPendent = null;
+/** La rodona gran del micròfon: es veu mentre Mapes t'escolta (com a molt 15 s, per si no arriba la resposta). */
+let microT = 0;
+function microGran(on) {
+  const e = $('#micro-gran'); if (!e) return;
+  clearTimeout(microT);
+  if (on) { e.querySelector('.txt').textContent = T_('T\'escolto…'); microT = setTimeout(() => { e.hidden = true; }, 15000); }
+  e.hidden = !on;
+}
 /* Fins quan dura (més o menys) la frase que es diu ara. Els avisos «info» (el temps) esperen que acabi: a la prova del 17/12/2026
    «Compte: pluja» va tallar «Ves cap al nord per…» just en sortir. Els girs, en canvi, parlen de seguida. */
 let parlaFins = 0;
@@ -539,7 +547,7 @@ async function cercaPhoton(q, c) {
     const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
     const carrer = p.street ? `${p.street}${p.housenumber ? ' ' + p.housenumber : ''}` : '';
     const on = [carrer !== p.name ? carrer : '', p.city || p.town || p.village, p.county || p.state, p.country].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i && x !== p.name).slice(0, 3).join(', ');
-    return { lon, lat, nom: p.name || carrer || on, lloc: on };
+    return { lon, lat, nom: p.name || carrer || on, lloc: on, tipus: p.osm_key === 'place' ? p.osm_value : p.osm_key === 'boundary' ? 'admin' : '' };
   });
 }
 async function cercaNominatim(q, c) {
@@ -549,7 +557,7 @@ async function cercaNominatim(q, c) {
     const a = r.address || {}, nom = r.name || (r.display_name || '').split(',')[0];
     const carrer = a.road ? `${a.road}${a.house_number ? ' ' + a.house_number : ''}` : '';
     const on = [carrer !== nom ? carrer : '', a.city || a.town || a.village, a.county || a.state, a.country].filter(Boolean).filter((x, i, l) => l.indexOf(x) === i && x !== nom).slice(0, 3).join(', ');
-    return { lon: +r.lon, lat: +r.lat, nom: nom || carrer || on, lloc: on };
+    return { lon: +r.lon, lat: +r.lat, nom: nom || carrer || on, lloc: on, tipus: r.category === 'place' ? r.type : r.category === 'boundary' ? 'admin' : '' };
   });
 }
 /** «Carrer Reixat n10», «nº 10», «núm. 10» → «Carrer Reixat 10». */
@@ -651,10 +659,26 @@ async function cercaOverture(q, c) {
   res.sort((a, b) => b.pes - a.pes || a.d - b.d);
   return res.slice(0, 5).map(({ l }) => ({ nom: l.nom, lloc: [l.adr, l.poble].filter(Boolean).join(', '), lon: l.lon, lat: l.lat, overture: true }));
 }
+/* Ciutats i pobles primer: si busques «Lleida» o «Zaragoza», la ciutat va davant dels carrers, botigues i bars que es diuen
+   igual i són a prop (abans s'ordenava tot per distància i la ciutat quedava l'última o fora de la llista). */
+const PES_POBLE = { city: 0, town: 1, village: 2, municipality: 2, suburb: 3, hamlet: 3, borough: 3, quarter: 4, neighbourhood: 4, locality: 4,
+  island: 4, province: 5, county: 5, state: 6, region: 6, country: 7 };
+function poblesPrimer(q, c, llocs) {
+  if (!llocs?.length || teNum(q)) return llocs || [];
+  const nq = normaCerca(q);
+  const dist = (l) => NAV.dist([c.lng, c.lat], [l.lon, l.lat]);
+  const esPoble = (l) => l.tipus in PES_POBLE;
+  // el límit administratiu repeteix el lloc (Zaragoza «city» i «boundary»): fora si ja hi ha el poble a menys de 30 km
+  llocs = llocs.filter((l) => l.tipus !== 'admin' || !llocs.some((x) => esPoble(x) && normaCerca(x.nom) === normaCerca(l.nom) && NAV.dist([x.lon, x.lat], [l.lon, l.lat]) < 30000));
+  // el nom exacte abans que el que només comença igual (mentre s'escriu «Zarag»); els d'altres països (a més de 1.500 km) no passen davant
+  const pes = (l) => PES_POBLE[l.tipus] + (normaCerca(l.nom) === nq ? 0 : 2);
+  const pobles = llocs.filter((l) => esPoble(l) && normaCerca(l.nom).startsWith(nq) && dist(l) < 1500000).sort((a, b) => pes(a) - pes(b) || dist(a) - dist(b)).slice(0, 3);
+  return [...pobles, ...llocs.filter((l) => !pobles.includes(l))];
+}
 async function ambOverture(q, c, llocs) {
   let ov = [];
-  try { ov = await cercaOverture(q, c); } catch { return llocs; }
-  if (!ov.length) return llocs || [];
+  try { ov = await cercaOverture(q, c); } catch { return poblesPrimer(q, c, llocs); }
+  if (!ov.length) return poblesPrimer(q, c, llocs);
   llocs = llocs || [];
   const toks = normaCerca(q).split(' ').filter((t) => t.length > 1);
   const nomBo = (l) => toks.every((t) => normaCerca(l.nom).includes(t));
@@ -663,8 +687,8 @@ async function ambOverture(q, c, llocs) {
   // si el comerç és a prop, fora els resultats que no s'hi assemblen i són lluny (Photon porta «Rue de Verdun» de França)
   const aprop = (l) => NAV.dist([c.lng, c.lat], [l.lon, l.lat]) < 100000;
   const dist = (l) => NAV.dist([c.lng, c.lat], [l.lon, l.lat]);
-  return [...[...llocs.filter((l) => nomBo(l) && aprop(l)), ...ov].sort((a, b) => dist(a) - dist(b)), ...llocs.filter((l) => nomBo(l) && !aprop(l)),
-    ...llocs.filter((l) => !nomBo(l) && aprop(l))].slice(0, 8);
+  return poblesPrimer(q, c, [...[...llocs.filter((l) => nomBo(l) && aprop(l)), ...ov].sort((a, b) => dist(a) - dist(b)), ...llocs.filter((l) => nomBo(l) && !aprop(l)),
+    ...llocs.filter((l) => !nomBo(l) && aprop(l))]).slice(0, 8);
 }
 async function cerca(enter = false) {
   const q = netejaNum($('#cerca').value.trim()), n = ++cercaN, res = $('#cerca-res');
@@ -1612,7 +1636,7 @@ function acaba() {
   anima.obj = null; anima.al = null; anima.seguia = false;
   localStorage.removeItem('xm.enCurs');
   tancaProposta(); senyalMeteo('');
-  paraula(false); setTimeout(() => paraula(true), 1500); $('#escolto').hidden = true;
+  paraula(false); setTimeout(() => paraula(true), 1500); microGran(false);
   missatges(false);
   if (sim) { clearInterval(sim.timer); sim = null; }
   if (nav?.directe) json(API_DIRECTE + '/tanca', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: nav.directe.id, clau: nav.directe.clau }) }, 10000).catch(() => {});
@@ -1951,7 +1975,8 @@ function propostes(al, a, vel, p) {
     const cond = nav.simula ? NAV.arribada(nav.rt, 0).s - a.s - nav.condZero : (Date.now() - nav.t0) / 1000;
     if (cond > 6600) { nav.descansDit = true; proposaDescans(al); return; }
   }
-  if (AJ.aparcaDesti && !nav.aparcaDit && !nav.aPeu && a.s < 300 && a.m > 400) { nav.aparcaDit = true; proposaAparcament(); }
+  // L'aparcament es proposa a uns 2 km (o 5 minuts) de la destinació: hi ha temps de decidir-ho
+  if (AJ.aparcaDesti && !nav.aparcaDit && !nav.aPeu && (a.m < 2000 || a.s < 300) && a.m > 400) { nav.aparcaDit = true; proposaAparcament(); }
 }
 /** Una àrea de descans (o, si no n'hi ha, un cafè o una gasolinera) dels propers 30 km. */
 async function proposaDescans(al) {
@@ -1970,9 +1995,10 @@ async function proposaDescans(al) {
     return;
   }
   const nom = x.nom || T_(CAT_PARADA[cat].nom), dm = x.al - al;
-  proposta({ titol: T_('Portes gairebé 2 hores conduint'), nom, det: [x.nom ? T_(CAT_PARADA[cat].nom) : '', T_('a {d}', { d: NAV.distText(dm, LOC()) }), x.lloc || ''].filter(Boolean).join(' · '),
-    si: T_('Para-hi'), fer: () => afegeixParada({ nom, lon: x.lon, lat: x.lat }) });
-  diu(() => T_('Portes gairebé dues hores conduint. {n} és a {d}. Vols parar-hi?', { n: nom, d: NAV.distVeu(dm, T_, LOC()) }), 'radar');
+  // Amb pregunta(): es pot respondre «sí» o «no» de veu, sense dir «Ei Xavi»
+  pregunta({ titol: T_('Portes gairebé 2 hores conduint'), nom, det: [x.nom ? T_(CAT_PARADA[cat].nom) : '', T_('a {d}', { d: NAV.distText(dm, LOC()) }), x.lloc || ''].filter(Boolean).join(' · '),
+    si: T_('Para-hi'), fer: () => afegeixParada({ nom, lon: x.lon, lat: x.lat }) },
+    () => T_('Portes gairebé dues hores conduint. {n} és a {d}. Vols parar-hi?', { n: nom, d: NAV.distVeu(dm, T_, LOC()) }));
 }
 /** Aparcaments públics a menys de `radi` metres d'un punt (OpenStreetMap), els més a prop primer. */
 async function aparcamentsA(lon, lat, radi = 600) {
@@ -1992,8 +2018,8 @@ async function proposaAparcament() {
   if (!nav || nav.lloc !== lloc || !l.length || l.some((x) => x.d < 40)) return;   // la destinació ja és un aparcament
   const x = l[0], nom = x.nom || T_('Aparcament');
   const det = [T_('a {d} de la destinació', { d: NAV.distText(x.d, LOC()) }), x.gratis ? T_('gratuït') : x.pagament ? T_('de pagament') : '', x.sota ? T_('soterrani') : ''].filter(Boolean).join(' · ');
-  proposta({ titol: T_('Aparcament a prop de la destinació'), nom, det, si: T_('Ves-hi'), fer: () => anaAparcament(x, nom) });
-  diu(() => T_('Hi ha un aparcament a {d} de la destinació. Vols anar-hi?', { d: NAV.distVeu(x.d, T_, LOC()) }), 'radar');
+  pregunta({ titol: T_('Aparcament a prop de la destinació'), nom, det, si: T_('Ves-hi'), fer: () => anaAparcament(x, nom) },
+    () => T_('Hi ha un aparcament a {d} de la destinació. Vols anar-hi?', { d: NAV.distVeu(x.d, T_, LOC()) }));
 }
 /** La destinació passa a ser l'aparcament; en arribar et diu quant et queda a peu. */
 function anaAparcament(x, nom, motiu) {
@@ -2318,7 +2344,8 @@ function fraseGir(rt, idx, quan, m, vel, al) {
   const p2 = AJ.parla === 'tot' || (AJ.parla === 'tranquil' && NAV.esSortida(seg)) ? seg : { ...seg, carrils: null };
   const lim = quan === 'ara' ? 0 : NAV.puntsAvis(Math.max(vel, NAV.velPas(rt.passos[idx]) * 0.9))[quan];
   const d = lim && m > lim * 0.75 ? Math.min(m, lim) : m;
-  return NAV.frase(p2, d, quan, T_, LOC(), rt.passos[idx + 2], NAV.ordreSemafor(rt, al, seg), NAV.sortidesPerPassar(seg, al));
+  // «i després...»: el pas següent que es diu (no el «surt de la rotonda» ni els canvis de nom, que no es diuen)
+  return NAV.frase(p2, d, quan, T_, LOC(), rt.passos.slice(idx + 2).find((x) => !x.mut), NAV.ordreSemafor(rt, al, seg), NAV.sortidesPerPassar(seg, al));
 }
 /* -------------------- Avís de velocitat: xiulet (o veu) si es passa el límit més del marge durant 3 s; cada 30 s com a molt -------------------- */
 let excesDes = 0, excesDit = 0;
@@ -2982,6 +3009,13 @@ $('#b-prova-veu').addEventListener('click', () => {
   if (pa === 'res') toast(T_('A «Què diu» hi tens «Res»: durant la ruta no parlarà.'), 5000);
 });
 $('#versio').textContent = T_('Versió {v}', { v: VERSIO });
+// «Busca actualitzacions»: el mateix que es fa sol en obrir l'app, però ara i dient-ne el resultat (si n'hi ha, surt l'avís)
+$('#b-actualitza').addEventListener('click', async () => {
+  const b = $('#b-actualitza'), txt = $('#actualitza-txt');
+  if (!window.XActualitza?.natiu) return;
+  b.disabled = true;
+  try { await window.XActualitza.comprova(true, (s) => { txt.hidden = !s; txt.textContent = s || ''; }); } finally { b.disabled = false; }
+});
 // Proves: 7 tocs a la versió per fer servir un altre manifest de rutes sense connexió (p. ex. l'ordinador per «adb reverse»)
 let tocsVersio = 0;
 $('#versio').addEventListener('click', () => {
@@ -3066,9 +3100,56 @@ async function triaLlista(o, respon) {
 async function pregunta(o, text) {
   proposta(o);
   await parlaIEspera(text);
-  if (NATIU && NP.escolta && propActiva === o) NP.escolta.escoltaOrdre({ idioma: llVeu() }).catch(() => {});
+  if (NATIU && NP.escolta && propActiva === o) { microGran(true); NP.escolta.escoltaOrdre({ idioma: llVeu() }).catch(() => microGran(false)); }
 }
 
+/** Llocs per a un nom dit per veu (com el cercador; sense connexió, els baixats). */
+async function cercaLlocs(q0) {
+  const c = jo ? { lat: jo.lat, lng: jo.lon } : map.getCenter(), q = netejaNum(q0);
+  let l = [];
+  if (!navigator.onLine) { try { l = await cercaLocal(q, c); } catch {} }
+  else { try { l = await cercaPhoton(q, c); } catch { try { l = await cercaNominatim(q, c); } catch { try { l = await cercaLocal(q, c); } catch {} } } l = await ambPortals(q, c, l); }
+  return ambOverture(q, c, l);
+}
+/** L'hora dita, la propera vegada que arriba: «a les 9» a les 15 h vol dir les 21 h; si ja ha passat, demà. */
+function dataHora(o) {
+  const ara = Date.now();
+  let h = o.h;
+  if (o.part === 'tarda' && h < 12) h += 12;
+  if (o.part === 'mati' && h === 12) h = 0;
+  for (const x of o.part || h >= 12 ? [h] : [h, h + 12]) { const c = new Date(); c.setHours(x, o.m, 0, 0); if (c.getTime() > ara + 60000) return c; }
+  const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(h, o.m, 0, 0); return d;
+}
+/** «Vull ser a Lleida a les 9»: a quina hora has de sortir (amb el trànsit) i, si vols, t'ho recorda.
+ *  Amb ruta i sense lloc («vull arribar a les 9»): si hi arribes a temps. */
+async function arribarA(o) {
+  const quan = dataHora(o);
+  if (!o.q || (nav && nav.lloc && sensAccents(nav.lloc.nom || '').includes(sensAccents(o.q)))) {
+    if (!nav) { respon(() => T_('On vols arribar? Pots dir, per exemple, «vull ser a Lleida a les 9».')); return; }
+    const pr = nav.pr || { al: sim ? sim.al : 0 }, a = NAV.arribada(nav.rt, pr.al), dif = Math.round((quan - a.hora) / 60000);
+    respon(() => (dif >= 0 ? T_('Arribaràs a les {h}, {m} minuts abans de les {o}.', { h: hora(a.hora), m: dif, o: hora(quan) })
+      : T_('Arribaràs a les {h}, {m} minuts tard.', { h: hora(a.hora), m: -dif })));
+    return;
+  }
+  if (nav) { respon(() => T_('Quan acabis aquesta ruta, torna-m\'ho a demanar i et diré a quina hora has de sortir.')); return; }
+  const qn = sensAccents(o.q);
+  let l = /^(casa|a casa|casa meva|home|maison|etxe|etxea)$/.test(qn) ? LLOCS.casa
+    : /^(feina|la feina|trabajo|el trabajo|travail|work|office|oficina|lana|traballo)$/.test(qn) ? LLOCS.feina
+    : LLOCS.pref.find((x) => sensAccents(x.nom || '') === qn);
+  if (!l) { try { l = (await cercaLlocs(o.q))[0]; } catch {} }
+  if (!l) { respon(() => T_('No he trobat {q}.', { q: o.q })); return; }
+  await previsio({ ...l });
+  if (!prev?.rt) { respon(() => T_('No s\'ha pogut calcular la ruta.')); return; }
+  horaMode = 'arr';
+  $('#hm-arr').setAttribute('aria-checked', 'true'); $('#hm-surt').setAttribute('aria-checked', 'false'); $('#hora-etq').textContent = T_('Arribada');
+  $('#hora-arr').value = String(quan.getHours()).padStart(2, '0') + ':' + String(quan.getMinutes()).padStart(2, '0');
+  $('#hora-cos').hidden = false;
+  pintaHora();
+  const txt = $('#hora-txt').textContent;
+  if ($('#b-recorda').hidden) { respon(() => txt); return; }
+  pregunta({ titol: T_('Vols que t\'avisi a l\'hora de sortir?'), nom: l.nom, det: txt, si: T_('Avisa\'m'), gran: true, ms: 0, fer: () => $('#b-recorda').click() },
+    () => txt + ' ' + T_('Vols que t\'avisi a l\'hora de sortir?'));
+}
 /** Ordres de veu que també valen sense ruta (i les que, sense ruta, només poden dir-ho). */
 async function ordreSenseRuta(o) {
   const respon = (f) => { resposta(f()); diu(f, 'radar'); };
@@ -3234,6 +3315,7 @@ async function ordreVeu(t, xavi = false) {
   if (o.accio === 'feina') return desat(LLOCS.feina, 'Feina');
   // Ordres que no depenen d'anar amb ruta: sense ruta no s'han de buscar com si fossin un lloc
   const SENSE_RUTA = ['truca', 'musica', 'volum', 'silenci', 'parla', 'informa', 'aparca', 'evita', 'queHiHa', 'recalcula', 'meteo', 'hotels', 'acaba', 'temps'];
+  if (o.accio === 'arribarA') return arribarA(o);
   if (o.accio === 'onSoc' || o.accio === 'avisa') return ordreSenseRuta(o);
   if (!nav && SENSE_RUTA.includes(o.accio)) return ordreSenseRuta(o);
   // Sense ruta, amb «Ei Xavi» (al cotxe): «porta'm a…» surt directament, sense haver de tocar la pantalla
@@ -3363,9 +3445,9 @@ function paraula(on) {
   else NP.escolta.atura().catch(() => {});
 }
 if (NATIU && NP.escolta) {
-  NP.escolta.addListener('paraula', () => { escoltantOrdre = true; setTimeout(() => { escoltantOrdre = false; }, 15000); try { NP.veu.calla().catch(() => {}); } catch {} $('#escolto').hidden = false; });
+  NP.escolta.addListener('paraula', () => { escoltantOrdre = true; setTimeout(() => { escoltantOrdre = false; }, 15000); try { NP.veu.calla().catch(() => {}); } catch {} microGran(true); });
   NP.escolta.addListener('ordre', (r) => {
-    $('#escolto').hidden = true;
+    microGran(false);
     escoltantOrdre = false;
     if (r?.error === 'trucada') return;   // ha començat una trucada: res a dir
     if (girPendent) { const [t, tp] = girPendent; girPendent = null; setTimeout(() => diu(t, tp), r?.text ? 2500 : 0); }
@@ -3377,9 +3459,10 @@ if (NATIU && NP.escolta) {
 $('#b-mic').addEventListener('click', async () => {
   const b = $('#b-mic'); if (b.classList.contains('escolta')) return;
   b.classList.add('escolta');
-  try { const t = await escolta(); if (t) await ordreVeu(t); else toast(T_('No t\'he entès.')); }
+  microGran(true);
+  try { const t = await escolta(); microGran(false); if (t) await ordreVeu(t); else toast(T_('No t\'he entès.')); }
   catch (e) { toast(String(e?.message || e) === 'sense' ? T_('Aquest navegador no entén la veu.') : T_('No t\'he entès.')); }
-  finally { b.classList.remove('escolta'); }
+  finally { b.classList.remove('escolta'); microGran(false); }
 });
 
 /* -------------------- WhatsApp a la ruta: llegeix els missatges, fa sonar els àudios i respon dictant --------------------
@@ -3457,8 +3540,9 @@ async function llegeixMissatge(m, pregunta) {
 }
 function escoltaDialeg() {
   if (!WA.dialeg) return;
-  if (NATIU && NP.escolta) { NP.escolta.escoltaOrdre({ idioma: llVeu() }).catch(() => acabaDialeg()); return; }
-  escolta().then((t) => dialegMissatge(t || '')).catch(() => dialegMissatge(''));
+  if (NATIU && NP.escolta) { microGran(true); NP.escolta.escoltaOrdre({ idioma: llVeu() }).catch(() => { microGran(false); acabaDialeg(); }); return; }
+  microGran(true);
+  escolta().then((t) => { microGran(false); dialegMissatge(t || ''); }).catch(() => { microGran(false); dialegMissatge(''); });
 }
 function acabaDialeg() {
   WA.dialeg = null; WA.ocupat = false;

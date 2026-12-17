@@ -59,7 +59,11 @@ prova('frases de veu, estil Apple Maps', () => {
   assert.equal(NAV.frase(gir, 400, 'aprop', null, 'ca', null, 3), 'D\'aquí a 400 metres, gira a la dreta.');
   assert.equal(NAV.inici(rt), 'Ves cap a l\'oest per Plaça Major, i després gira a l\'esquerra.');
   const rot = rt.passos.find((p) => p.tipus === 'roundabout');
-  assert.match(NAV.accio(rot), /^A la rotonda, agafa la sortida \d$/);
+  assert.match(NAV.accio(rot), /^A la rotonda, agafa la (primera|segona|tercera|quarta|cinquena|sisena) sortida$/);
+  // a la mateixa rotonda, només la sortida (curta), sense «en direcció a» ni «i després surt de la rotonda»
+  assert.match(NAV.frase(rot, 0, 'ara', null, 'ca', { tipus: 'exit roundabout', mod: '', ini: rot.ini + 30, dest: { llocs: [], refs: [] } }), /^Agafa la (primera|segona|tercera|quarta|cinquena|sisena) sortida\.$/);
+  assert.match(NAV.frase(rot, 200, 'aprop', null, 'ca'), /^D'aquí a 200 metres, a la rotonda, agafa la \w+ sortida\.$/);
+  assert.equal(NAV.frase({ ...rot, sortida: 8 }, 0, 'ara', null, 'ca'), 'A la rotonda, agafa la sortida 8.');
   assert.equal(NAV.distVeu(1500, null, 'ca'), '1,5 quilòmetres');
   assert.equal(NAV.distVeu(1000), '1 quilòmetre');
   assert.equal(NAV.distVeu(980), '1 quilòmetre');
@@ -100,10 +104,13 @@ prova('sortides que no són la bona', () => {
 prova('quan s\'avisa', () => {
   const p = { ini: 0, fi: 3000, s: 100, tipus: 'off ramp', mod: 'slight right', dest: { refs: [], llocs: [] } };   // 30 m/s
   const dits = new Set();
-  assert.equal(NAV.avisToca(p, 1, 2500, 30, dits), null);
-  assert.equal(NAV.avisToca(p, 1, 1990, 30, dits), 'lluny');
+  assert.equal(NAV.avisToca(p, 1, 3000, 30, dits), null);
+  assert.equal(NAV.avisToca(p, 1, 2450, 30, dits), 'lluny');
   dits.add('1:lluny');
-  assert.equal(NAV.avisToca(p, 1, 1200, 30, dits), null);
+  assert.equal(NAV.avisToca(p, 1, 1600, 30, dits), null);
+  assert.equal(NAV.avisToca(p, 1, 1450, 30, dits), 'mig');   // a 1,5 km: el carril
+  dits.add('1:mig');
+  assert.equal(NAV.avisToca(p, 1, 1000, 30, dits), null);
   assert.equal(NAV.avisToca(p, 1, 590, 30, dits), 'aprop');
   dits.add('1:aprop');
   assert.equal(NAV.avisToca(p, 1, 120, 30, dits), 'ara');

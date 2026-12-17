@@ -85,7 +85,8 @@
         tipus: m.type, mod: m.modifier || '', sortida: m.exit || 0, loc: m.location,
         nom: netejaNom(s.name), ref: s.ref || '', dest: d, exit: s.exits || '',
         // Seguir recte quan la via només canvia de nom: es mostra però no es diu (com Apple Maps).
-        mut: (m.type === 'new name' || m.type === 'continue') && (!m.modifier || m.modifier === 'straight'),
+        // Sortir de la rotonda tampoc es diu (ja s'ha dit quina sortida): si no, es trepitja amb l'avís de la rotonda
+        mut: ((m.type === 'new name' || m.type === 'continue') && (!m.modifier || m.modifier === 'straight')) || m.type === 'exit roundabout' || m.type === 'exit rotary',
         carrils: carr ? carr.lanes.map((l) => ({ dir: l.indications || [], bo: !!l.valid, act: !!l.active, usa: l.valid_indication || '' })) : null,
         parada: m.type === 'arrive' && li < r.legs.length - 1,
       });
@@ -216,6 +217,10 @@
   const T = (t, s, v) => (t ? t(s, v) : s.replace(/\{(\w+)\}/g, (m, k) => (v && k in v ? v[k] : m)));
   const minuscula = (s) => s.charAt(0).toLowerCase() + s.slice(1);
 
+  const ROT_LLARG = ['A la rotonda, agafa la primera sortida', 'A la rotonda, agafa la segona sortida', 'A la rotonda, agafa la tercera sortida',
+    'A la rotonda, agafa la quarta sortida', 'A la rotonda, agafa la cinquena sortida', 'A la rotonda, agafa la sisena sortida'];
+  const ROT_CURT = ['Agafa la primera sortida', 'Agafa la segona sortida', 'Agafa la tercera sortida', 'Agafa la quarta sortida',
+    'Agafa la cinquena sortida', 'Agafa la sisena sortida'];
   /** Acció d'un pas, sense distància: «Gira a la dreta», «Agafa la sortida 22». */
   function accio(p, t) {
     const dreta = p.mod.includes('right'), esq = p.mod.includes('left');
@@ -226,6 +231,7 @@
         if (p.parada) return T(t, costat ? `La parada és ${A}` : 'Has arribat a la parada');
         return T(t, costat ? `La destinació és ${A}` : 'Has arribat a la destinació');
       case 'roundabout': case 'rotary':
+        if (p.sortida >= 1 && p.sortida <= 6) return T(t, ROT_LLARG[p.sortida - 1]);
         return p.sortida ? T(t, 'A la rotonda, agafa la sortida {n}', { n: p.sortida }) : T(t, 'Entra a la rotonda');
       case 'exit roundabout': case 'exit rotary': return T(t, 'Surt de la rotonda');
       case 'off ramp': return p.exit ? T(t, 'Agafa la sortida {n}', { n: p.exit.split(';')[0] }) : T(t, costat ? `Agafa la sortida ${DE}` : 'Agafa la sortida');
@@ -318,6 +324,10 @@
       const c = fraseCarrils(p.carrils, t) || T(t, /left/.test(p.mod || '') ? "Posa't al carril de l'esquerra per sortir" : "Posa't al carril de la dreta per sortir");
       return T(t, 'D\'aquí a {d}, {accio}', { d: distVeu(m, t, loc), accio: minuscula(c) }) + '.';
     }
+    // A la mateixa rotonda, només la sortida («Agafa la segona sortida»): la frase llarga ja s'ha dit abans i aquí no hi ha temps
+    if (on === 'ara' && (p.tipus === 'roundabout' || p.tipus === 'rotary') && p.sortida >= 1) {
+      return (p.sortida <= 6 ? T(t, ROT_CURT[p.sortida - 1]) : T(t, 'A la rotonda, agafa la sortida {n}', { n: p.sortida })) + '.';
+    }
     if (p.tipus === 'arrive') {
       return (on === 'ara' ? accio(p, t) : T(t, 'D\'aquí a {d}, {accio}', { d: distVeu(m, t, loc), accio: T(t, p.parada ? 'arribaràs a la parada' : 'arribaràs a la destinació') })) + '.';
     }
@@ -359,6 +369,8 @@
   function puntsAvis(v) {
     // «Ara» una mica abans: la veu tarda ~1 s a començar i la frase ha d'acabar abans del gir
     const ara = Math.max(45, v * 6);
+    // A més de 100 km/h, el carril s'avisa a 1,5 km (abans, 1 km): hi ha temps de passar-se a la dreta sense presses
+    if (v >= 28) return { lluny: 2500, mig: 1500, aprop: 600, ara };
     if (v >= 22) return { lluny: 2000, mig: 1000, aprop: 600, ara };   // autopista i autovia (> ~80 km/h); «mig» només per al carril
     if (v >= 13) return { lluny: 800, aprop: 300, ara };    // carretera
     return { lluny: 0, aprop: 200, ara };                   // ciutat
@@ -716,6 +728,53 @@
     return quin == null ? null : { accio: 'tria', n: quin };
   }
 
+  /* «Vull ser a Lleida a les 9», «he d'arribar a Reus a dos quarts de deu», «quiero llegar a Zaragoza a las nueve y media»:
+     { accio: 'arribarA', q: 'lleida', h: 9, m: 0, part: 'mati'|'tarda'|'' } (q buit: «vull arribar a les 9» = la destinació d'ara). */
+  const NUM_HORA = { una: 1, un: 1, unha: 1, one: 1, une: 1, dues: 2, dos: 2, duas: 2, two: 2, deux: 2, tres: 3, three: 3, trois: 3, quatre: 4, cuatro: 4, catro: 4, four: 4,
+    cinc: 5, cinco: 5, five: 5, cinq: 5, sis: 6, seis: 6, six: 6, set: 7, siete: 7, sete: 7, seven: 7, sept: 7, vuit: 8, ocho: 8, oito: 8, eight: 8, huit: 8,
+    nou: 9, nueve: 9, nove: 9, nine: 9, neuf: 9, deu: 10, diez: 10, dez: 10, ten: 10, dix: 10, onze: 11, once: 11, eleven: 11, dotze: 12, doce: 12, twelve: 12, douze: 12,
+    midi: 12, noon: 12, migdia: 12, mediodia: 12, minuit: 0, midnight: 0, mitjanit: 0, medianoche: 0 };
+  const NUM_MIN = { cinc: 5, cinco: 5, five: 5, cinq: 5, deu: 10, diez: 10, dez: 10, ten: 10, dix: 10, quinze: 15, quince: 15, fifteen: 15, vint: 20, veinte: 20, vinte: 20, twenty: 20, vingt: 20,
+    trenta: 30, treinta: 30, trinta: 30, thirty: 30, trente: 30, quaranta: 40, cuarenta: 40, corenta: 40, forty: 40, quarante: 40, cinquanta: 50, cincuenta: 50, fifty: 50, cinquante: 50 };
+  const nHora = (w) => (/^\d{1,2}$/.test(w) ? +w : NUM_HORA[w]);
+  function horaDita(t) {
+    let s = ' ' + t.trim() + ' ', part = '';
+    if (/ (del mati|de la manana|du matin|da mana|am|in the morning|goizeko) /.test(s)) part = 'mati';
+    if (/ (de la tarda|del vespre|de la nit|de la tarde|de la noche|du soir|de l apres midi|da tarde|da noite|pm|in the (afternoon|evening)|at night|arratsaldeko|gaueko) /.test(s)) part = 'tarda';
+    s = s.replace(/ (del mati|de la manana|du matin|da mana|am|in the morning|goizeko|de la tarda|del vespre|de la nit|de la tarde|de la noche|du soir|de l apres midi|da tarde|da noite|pm|in the (afternoon|evening)|at night|arratsaldeko|gaueko|en punt|en punto|pile|o clock|hores|horas|heures|hours|h|horas) /g, ' ').trim();
+    // «dos quarts de deu» = 9:30 (manera catalana)
+    let q = s.match(/^(un|dos|tres) quarts? (de|d) (\w+)$/);
+    if (q && nHora(q[3]) != null) { const h = (nHora(q[3]) + 23) % 24; return { h, m: { un: 15, dos: 30, tres: 45 }[q[1]], part }; }
+    q = s.match(/^(\w+)(?: (i|y|e|et|and) (mitja|media|demie|half|quart|cuarto|quarter|\w+)| (\d{2})| (menys|menos|moins) (quart|cuarto|le quart|vint|veinte|\w+)| (\w+))?$/);
+    if (!q || nHora(q[1]) == null) return null;
+    let h = nHora(q[1]), m = 0;
+    if (q[3]) m = /mitja|media|demie|half/.test(q[3]) ? 30 : /quart|cuarto|quarter/.test(q[3]) ? 15 : NUM_MIN[q[3]] ?? -1;
+    else if (q[4]) m = +q[4];
+    else if (q[6]) { const k = /quart|cuarto/.test(q[6]) ? 15 : NUM_MIN[q[6]] ?? -1; if (k < 0) return null; h = (h + 23) % 24; m = 60 - k; }
+    else if (q[7]) m = NUM_MIN[q[7]] ?? (/^\d{2}$/.test(q[7]) ? +q[7] : -1);
+    if (m < 0 || m > 59 || h > 23) return null;
+    return { h, m, part };
+  }
+  function arribarOrdre(n) {
+    const qu = n.match(/^(vull|voldria|he de|he d|hem d|haig d|haig de|tinc que|hem de|volem|necessito|cal que|quiero|quisiera|tengo que|necesito|debo|queremos|tenemos que|hay que|je veux|je voudrais|je dois|nous devons|on doit|il faut|i want to|i d like to|i need to|i have to|we need to|we have to|i must|i ve got to|i got to|we must|quero|queria|teno que|necesito|temos que|debo) (ser|estar|arribar|llegar|etre|arriver|be|arrive|get|chegar)\b ?(.*)$/);
+    if (!qu) return null;
+    // L'hora és al final: es prova cada «a / a les / at / by…» d'esquerra a dreta i es queda el primer tros que és una hora
+    // («a Reus a dos quarts de deu»: la primera «a» és el lloc, la segona ja és l'hora)
+    const w = qu[3].split(' ');
+    const PREP = /^(a|les|las|la|cap|abans|de|sobre|antes|hacia|vers|avant|pour|at|by|before|around|as|das|o|ao|á)$/;
+    let hd = null, lloc = '';
+    for (let i = 0; i < w.length && !hd; i++) {
+      if (!/^(a|cap|abans|sobre|antes|hacia|vers|avant|pour|at|by|before|around|as)$/.test(w[i])) continue;
+      let j = i + 1;
+      while (j < w.length - 1 && PREP.test(w[j]) && !nHora(w[j]) && !/^(un|dos|tres)$/.test(w[j])) j++;
+      const h = horaDita(w.slice(j).join(' '));
+      if (h) { hd = h; lloc = w.slice(0, i).join(' '); }
+    }
+    if (!hd) return null;
+    for (let i = 0; i < 2; i++) lloc = lloc.replace(/^(a la|a l|al|a|en|fins a|in|at|to|au|a la|aux|ao|na|no|a|the|el|la|l)\s+/, '').trim();
+    return { accio: 'arribarA', q: lloc, ...hd };
+  }
+
   function interpretaOrdre(text, ll) {
     let n = netFarcit(netOrdre(text).replace(/^(ei|hey|oye|hola|ep|ok|okay)?\s*(xoriguer|xavi)\s*/, '').trim());
     if (!n) return { accio: 'res' };
@@ -752,6 +811,8 @@
       return { accio: 'informa', tipus };
     }
     if (O.acaba.test(n)) return { accio: 'acaba' };
+    const arr = arribarOrdre(n);
+    if (arr) return arr;
     if (O.temps.test(n)) return { accio: 'temps' };
     if (O.meteo.test(n)) return { accio: 'meteo' };
     if (O.general.test(n)) return { accio: 'general' };
@@ -781,6 +842,6 @@
     return n ? { accio: 'desti', q: n, verb } : { accio: 'res' };
   }
 
-  g.NAV = { interpretaOrdre, transitRuta, retardDes, llegeixUbicacio, horaSortida, dinsZona, zonesRuta, avisosRuta, trosDavant, sortides, marcaSortides, sortidesPerPassar, sortidaFalsa, esSortida, descodifica, dist, rumb, difAngle, projecta, destins, model, semafors, marcaSemafors, ordreSemafor, progres, puntA, pasActual, limitA, velPas,
+  g.NAV = { interpretaOrdre, horaDita, transitRuta, retardDes, llegeixUbicacio, horaSortida, dinsZona, zonesRuta, avisosRuta, trosDavant, sortides, marcaSortides, sortidesPerPassar, sortidaFalsa, esSortida, descodifica, dist, rumb, difAngle, projecta, destins, model, semafors, marcaSemafors, ordreSemafor, progres, puntA, pasActual, limitA, velPas,
     accio, accioInf, carrilsPer, capA, quinsCarrils, fraseCarrils, distVeu, distText, frase, inici, puntsAvis, avisToca, radarsRuta, arribada };
 })(typeof window !== 'undefined' ? window : globalThis);

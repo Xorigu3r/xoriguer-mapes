@@ -147,7 +147,6 @@
         <button id="b-menu" class="b-menu" aria-label="Opcions de la ruta"><svg viewBox="0 0 24 24"><path d="M6 15 L12 9 L18 15" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
     </div>
-    <div id="escolto" class="escolto" hidden><span class="ona"></span>T'escolto…</div>
     <div class="nav-dreta">
       <div id="senyal-meteo" class="senyal-meteo" role="img" hidden><svg viewBox="0 0 120 106" aria-hidden="true"><path d="M60 6 L114 100 H6 Z" fill="#FFCC00" stroke="#E0201B" stroke-width="10" stroke-linejoin="round"/></svg><span class="ic"></span><span class="nom"></span></div>
       <div id="limit" class="limit" hidden><span id="limit-n"></span></div>
@@ -197,6 +196,8 @@
   <button id="b-capa" class="rodo flota b-jo b-capa" aria-label="Satèl·lit"><svg viewBox="0 0 24 24"><path d="M12 3 L22 8.5 L12 14 L2 8.5 Z" fill="currentColor"/><path d="M4 12.5 L12 17 L20 12.5 M4 16.5 L12 21 L20 16.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg></button>
   <button id="b-jo" class="rodo flota b-jo" aria-label="On soc"><svg viewBox="0 0 24 24"><path d="M20 4 L4 11 L11.5 12.5 L13 20 Z" fill="currentColor"/></svg></button>
   <div id="toast" class="toast" hidden></div>
+  <!-- Mentre Mapes t'escolta: una rodona gran i mig transparent amb un micròfon, al mig de la pantalla -->
+  <div id="micro-gran" class="micro-gran" hidden><div class="rodona"><svg viewBox="0 0 64 64" aria-hidden="true"><rect x="22" y="5" width="20" height="35" rx="10" fill="#fff"/><path d="M25 21h14M25 26h14M25 31h14" stroke="#2E9E4F" stroke-width="2.4" stroke-linecap="round"/><path d="M14 29a18 18 0 0 0 36 0" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/><path d="M32 47v9M21 58h22" stroke="#fff" stroke-width="5" stroke-linecap="round"/></svg></div><span class="txt">T'escolto…</span></div>
   <div id="resposta" class="resposta" role="status" aria-live="polite" hidden><small id="resp-dit"></small><b id="resp-text"></b></div>
   <div id="aparcat-card" class="aparcat-card" hidden>
     <span class="apc-ic">P</span>
@@ -394,6 +395,8 @@
 
       <p class="suau petit">Mapa © OpenStreetMap i OpenFreeMap · Rutes: Valhalla (FOSSGIS) · Cerca: Photon i Nominatim · Radars: DGT, SCT i OpenStreetMap · Obres i talls: DGT i Servei Català de Trànsit · Preus dels carburants: Ministeri per a la Transició Ecològica.</p>
       <p class="suau petit" id="versio"></p>
+      <button id="b-actualitza" class="b-secundari nomes-natiu">Busca actualitzacions</button>
+      <p class="suau petit" id="actualitza-txt" hidden></p>
     </div>
   </div>
 
