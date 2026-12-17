@@ -2,7 +2,7 @@
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import { estil, posaEscuts, RUTA } from './estil.js';
 
-export const VERSIO = '0.8.22';
+export const VERSIO = '0.8.25';
 const NAV = window.NAV, I18N = window.I18N;
 const T_ = (s, v) => I18N.t(s, v);
 const $ = (s) => document.querySelector(s);
@@ -408,7 +408,7 @@ const NP = NATIU ? { geo: Cap.registerPlugin('BackgroundGeolocation'), awake: Ca
    Allà no hi ha Capacitor: el pont natiu és window.XMCotxe (veu, baixades sense CORS i l'estat per a les plantilles). */
 const COTXE = new URLSearchParams(location.search).has('cotxe') && !!window.XMCotxe;
 if (COTXE) document.body.classList.add('cotxe');
-if (window.XActualitza && !COTXE) window.XActualitza.inicia({ app: 'mapes', versio: VERSIO });
+if (window.XActualitza && !COTXE) window.XActualitza.inicia({ app: 'mapes', versio: VERSIO, sola: true, ocupada: () => !!nav });   // s'actualitza sola en obrir-se, mai a mitja ruta
 
 /* ---------------------------------------- Posició ---------------------------------------- */
 let jo = null;          // última posició real: { lon, lat, vel (m/s), rumb, acc, t }
@@ -3367,10 +3367,11 @@ if (NATIU && NP.escolta) {
   NP.escolta.addListener('ordre', (r) => {
     $('#escolto').hidden = true;
     escoltantOrdre = false;
+    if (r?.error === 'trucada') return;   // ha començat una trucada: res a dir
     if (girPendent) { const [t, tp] = girPendent; girPendent = null; setTimeout(() => diu(t, tp), r?.text ? 2500 : 0); }
     if (WA.dialeg) { dialegMissatge(r?.text || ''); return; }
     if (r?.text) { ordreDita = r.text; ordreVeu(r.text, true); }
-    else if (nav) toast(T_('No t\'he sentit.'), 3000);
+    else if (nav || r?.volant) toast(T_('No t\'he sentit.'), 3000);
   });
 }
 $('#b-mic').addEventListener('click', async () => {

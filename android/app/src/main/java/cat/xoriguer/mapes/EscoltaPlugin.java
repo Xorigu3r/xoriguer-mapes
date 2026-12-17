@@ -1,6 +1,12 @@
 package cat.xoriguer.mapes;
 
 import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothHeadset;
+import android.bluetooth.BluetoothProfile;
+import android.content.pm.PackageManager;
+import android.media.AudioDeviceInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioAttributes;
@@ -115,12 +121,110 @@ public class EscoltaPlugin extends Plugin {
     private boolean googleParla = false;
 
     @Override
-    public void load() { am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE); }
+    public void load() {
+        am = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+        // Mapes s'ha obert amb el botó de veu del volant
+        Intent i = getActivity() != null ? getActivity().getIntent() : null;
+        if (esVolant(i)) { i.setAction(Intent.ACTION_MAIN); main.postDelayed(this::botoVolant, 400); }
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent i) {
+        super.handleOnNewIntent(i);
+        if (esVolant(i)) { i.setAction(Intent.ACTION_MAIN); main.post(this::botoVolant); }
+    }
+
+    // ---- Botó de veu del volant. Mantenir-lo premut envia al mòbil (Bluetooth, perfil de mans lliures) «vull parlar»,
+    // i Android obre l'app triada per a les ordres de veu (VOICE_COMMAND). Llavors demanem al cotxe que obri el seu
+    // micròfon (startVoiceRecognition) i escoltem l'ordre per allà, sense «Ei Xavi» i sense haver d'acostar el mòbil.
+    // Mentre dura (uns segons) el cotxe ho tracta com una ordre de veu: la música para i torna en acabar.
+    private boolean volant = false;
+    private BluetoothHeadset auricular;
+    private BluetoothDevice cotxe;
+
+    static boolean esVolant(Intent i) {
+        return i != null && (Intent.ACTION_VOICE_COMMAND.equals(i.getAction()) || "android.speech.action.VOICE_SEARCH_HANDS_FREE".equals(i.getAction()));
+    }
+
+    private void desaIdioma() {
+        try { getContext().getSharedPreferences("escolta", Context.MODE_PRIVATE).edit().putString("idioma", idioma).apply(); } catch (Exception ignored) {}
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void botoVolant() {
+        if (ordre || VeuRadarPlugin.enTrucada(am)) return;   // en una trucada, el botó és del cotxe
+        idioma = getContext().getSharedPreferences("escolta", Context.MODE_PRIVATE).getString("idioma", idioma);
+        if (getPermissionState("micro") != PermissionState.GRANTED) { Log.i(TAG, "volant: sense permís del micròfon"); return; }
+        volant = true;
+        tSentit = SystemClock.elapsedRealtime();
+        boolean permBt = Build.VERSION.SDK_INT < 31 || getContext().checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+        if (!permBt || a == null || !a.isEnabled()) { Log.i(TAG, "volant: sense Bluetooth, micròfon del mòbil"); escoltaVolant(); return; }
+        boolean ok = a.getProfileProxy(getContext(), new BluetoothProfile.ServiceListener() {
+            @Override public void onServiceConnected(int perfil, BluetoothProfile prox) {
+                main.post(() -> {
+                    auricular = (BluetoothHeadset) prox;
+                    java.util.List<BluetoothDevice> d = auricular.getConnectedDevices();
+                    if (d.isEmpty()) { Log.i(TAG, "volant: cap mans lliures connectat"); escoltaVolant(); return; }
+                    cotxe = d.get(0);
+                    boolean vr = false;
+                    try { vr = auricular.startVoiceRecognition(cotxe); } catch (Exception e) { Log.e(TAG, "volant", e); }
+                    Log.i(TAG, "volant: demano el micròfon del cotxe (" + vr + ")");
+                    esperaMicroCotxe(vr);
+                });
+            }
+            @Override public void onServiceDisconnected(int perfil) { auricular = null; }
+        }, BluetoothProfile.HEADSET);
+        if (!ok) escoltaVolant();
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void esperaMicroCotxe(boolean vr) {
+        boolean on = false;
+        try { on = vr && auricular != null && auricular.isAudioConnected(cotxe); } catch (Exception ignored) {}
+        long t = SystemClock.elapsedRealtime() - tSentit;
+        if (on || !vr || t > 3000) {
+            if (on) microCotxe(true);
+            Log.i(TAG, on ? "volant: micròfon del cotxe obert en " + t + " ms" : "volant: el cotxe no obre el micròfon; faig servir el del mòbil");
+            main.postDelayed(this::escoltaVolant, on ? 250 : 0);
+            return;
+        }
+        main.postDelayed(() -> esperaMicroCotxe(vr), 100);
+    }
+
+    private void microCotxe(boolean on) {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (!on) { am.clearCommunicationDevice(); return; }
+                for (AudioDeviceInfo d : am.getAvailableCommunicationDevices())
+                    if (d.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { am.setCommunicationDevice(d); break; }
+            } else am.setBluetoothScoOn(on);
+        } catch (Exception e) { Log.e(TAG, "micròfon del cotxe", e); }
+    }
+
+    /** Escolta l'ordre (Google obre el micròfon, que ara és el del cotxe). */
+    private void escoltaVolant() {
+        if (!volant) return;
+        if (captura != null) tancaMicro();
+        sentit(-1);
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void acabaVolant() {
+        if (!volant) return;
+        volant = false;
+        microCotxe(false);
+        try { if (auricular != null && cotxe != null) auricular.stopVoiceRecognition(cotxe); } catch (Exception ignored) {}
+        try { if (auricular != null) BluetoothAdapter.getDefaultAdapter().closeProfileProxy(BluetoothProfile.HEADSET, auricular); } catch (Exception ignored) {}
+        auricular = null; cotxe = null;
+        Log.i(TAG, "volant: micròfon del cotxe tancat");
+    }
 
     /** comenca({ idioma }): demana el micròfon si cal i comença a escoltar «Ei Xavi». */
     @PluginMethod
     public void comenca(PluginCall call) {
         idioma = call.getString("idioma", "ca");
+        desaIdioma();
         titol = call.getString("titol", titol);
         pantallaApagada = !Boolean.FALSE.equals(call.getBoolean("pantallaApagada", true));
         if (getPermissionState("micro") != PermissionState.GRANTED) { requestPermissionForAlias("micro", call, "permisMicro"); return; }
@@ -135,6 +239,8 @@ public class EscoltaPlugin extends Plugin {
 
     private void engega(PluginCall call) {
         actiu = true;
+        main.removeCallbacks(vigilaTrucada);
+        main.postDelayed(vigilaTrucada, 1000);
         // Amb l'app a la vista: el servei de micròfon deixa continuar amb la pantalla apagada
         if (pantallaApagada) ServeiEscolta.engega(getContext(), titol);
         fil.execute(() -> {
@@ -149,9 +255,32 @@ public class EscoltaPlugin extends Plugin {
         });
     }
 
+    // ---- Trucades: mentre sona o dura una trucada, el micròfon és només per a la trucada. Mapes deixa d'escoltar
+    // «Ei Xavi» (tanca el micròfon) i hi torna en penjar.
+    private boolean pausaTrucada = false;
+    private final Runnable vigilaTrucada = new Runnable() {
+        @Override public void run() {
+            if (!actiu) { pausaTrucada = false; return; }
+            boolean ara = VeuRadarPlugin.enTrucada(am);
+            if (ara && !pausaTrucada) {
+                pausaTrucada = true;
+                Log.i(TAG, "trucada: deixo el micròfon lliure");
+                if (ordre) acabaOrdre("", "trucada");
+                tancaMicro();
+            } else if (!ara && pausaTrucada) {
+                pausaTrucada = false;
+                Log.i(TAG, "trucada acabada: torno a escoltar «Ei Xavi»");
+                if (!ordre) obreMicro();
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
+
     @PluginMethod
     public void atura(PluginCall call) {
         actiu = false;
+        main.removeCallbacks(vigilaTrucada);
+        pausaTrucada = false;
         ServeiEscolta.atura(getContext());
         main.post(() -> { ordre = false; tancaMicro(); paraGoogle(); deixaFocus(); estat(); call.resolve(); });
     }
@@ -160,6 +289,7 @@ public class EscoltaPlugin extends Plugin {
     @PluginMethod
     public void escoltaOrdre(PluginCall call) {
         idioma = call.getString("idioma", idioma);
+        desaIdioma();
         if (getPermissionState("micro") != PermissionState.GRANTED) { requestPermissionForAlias("micro", call, "permisOrdre"); return; }
         main.post(() -> sentit(-1));
         call.resolve();
@@ -191,7 +321,7 @@ public class EscoltaPlugin extends Plugin {
 
     @Override
     protected void handleOnPause() {
-        if (pantallaApagada && actiu) return;   // el servei de micròfon ho permet: continua escoltant
+        if (volant || (pantallaApagada && actiu)) return;   // ordre del volant en marxa, o el servei de micròfon ho permet: continua escoltant
         enPausa = true;
         main.post(() -> { ordre = false; tancaMicro(); paraGoogle(); deixaFocus(); estat(); });
     }
@@ -257,6 +387,7 @@ public class EscoltaPlugin extends Plugin {
     // ------------------------------------------------------------------ micròfon
 
     private void obreMicro() {
+        if (pausaTrucada || VeuRadarPlugin.enTrucada(am)) { estat(); return; }
         if (!actiu || enPausa || model == null || captura != null) { estat(); return; }
         capturant = true;
         if (!ordre) mode = M_PARAULA;
@@ -434,8 +565,9 @@ public class EscoltaPlugin extends Plugin {
 
     /** Ha sentit «Ei Xavi» (des = mostra on comença l'ordre; -1 si ve d'un botó): bip, abaixa la música i escolta. */
     private void sentit(long des) {
+        if (VeuRadarPlugin.enTrucada(am)) return;
         boolean micro = captura != null;
-        if (ordre || (enPausa && !(pantallaApagada && actiu))) {
+        if (ordre || (!volant && enPausa && !(pantallaApagada && actiu))) {
             if (micro) perCaptura.add(() -> { if (mode == M_RES) mode = M_PARAULA; });
             return;
         }
@@ -661,12 +793,16 @@ public class EscoltaPlugin extends Plugin {
             bipQuanLlest = false;
             paraGoogle();
             deixaFocus();
+            boolean delVolant = volant;
+            acabaVolant();
             String t = text == null ? "" : TREU_PARAULA.matcher(text).replaceFirst("").trim();
             Log.i(TAG, "ordre: «" + t + "»" + (error != null ? " (" + error + ")" : "") + " en " + (SystemClock.elapsedRealtime() - tSentit) + " ms");
             JSObject r = new JSObject();
             r.put("text", t);
             if (error != null) r.put("error", error);
-            notifyListeners("ordre", r);
+            if (delVolant) r.put("volant", true);
+            // Si Mapes s'acaba d'obrir amb el botó, la web potser encara no escolta: es guarda fins que hi sigui
+            notifyListeners("ordre", r, delVolant);
             // Torna a escoltar la paraula (la resposta de veu de l'app no el desperta)
             if (captura != null) perCaptura.add(() -> { if (rParaula != null) rParaula.reset(); confirma = -1; mode = M_PARAULA; });
             else main.postDelayed(this::obreMicro, 300);

@@ -23,6 +23,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Botó de veu del volant (mans lliures del cotxe): l'ordre l'escolta Mapes amb el micròfon del cotxe -->
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.speech.action.VOICE_SEARCH_HANDS_FREE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Ubicacions d'altres apps: geo:, google.navigation:, enllaços de mapes i text compartit (WhatsApp, correu...) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

@@ -203,11 +203,26 @@ public class VeuRadarPlugin extends Plugin {
         });
     }
 
+    /** Mapes ha posat el mòbil en mode «comunicació» per parlar pel Bluetooth com una trucada (no és una trucada de debò). */
+    static volatile boolean modeNostre = false;
+
+    /** Hi ha una trucada (sonant o en curs): de telèfon o d'una app (WhatsApp, Meet...), que no sigui la «trucada» de Mapes. */
+    static boolean enTrucada(AudioManager am) {
+        if (am == null) return false;
+        int m = am.getMode();
+        return m == AudioManager.MODE_IN_CALL || m == AudioManager.MODE_RINGTONE
+                || (Build.VERSION.SDK_INT >= 30 && m == AudioManager.MODE_CALL_SCREENING)
+                || (m == AudioManager.MODE_IN_COMMUNICATION && !modeNostre);
+    }
+
     /** avisa({ text, sortida, xiulets, vibra, volumMax }) */
     @PluginMethod
     public void avisa(PluginCall call) {
         if (!ttsReady) { call.reject("La veu encara no és a punt"); return; }
         final String text = call.getString("text", "");
+        // Durant una trucada (de telèfon, WhatsApp...) Mapes no parla: no es fica a la trucada ni li pren l'àudio.
+        // Els girs continuen a la pantalla.
+        if (enTrucada(am)) { android.util.Log.i("XMVeu", "en trucada, no parlo: " + text); call.resolve(); return; }
         final String idiomaApp = call.getString("idioma", "ca");
         final String veuApp = call.getString("veu", "");
         // Mapes: veu natural sense connexió (Piper) si n'hi ha una de baixada per a aquest idioma
@@ -409,6 +424,8 @@ public class VeuRadarPlugin extends Plugin {
             despres.run();
         };
         try {
+            if (enTrucada(am)) { unCop.run(); return; }
+            modeNostre = true;
             am.setMode(AudioManager.MODE_IN_COMMUNICATION);
             if (Build.VERSION.SDK_INT >= 31) {
                 AudioDeviceInfo sco = null;
@@ -458,7 +475,8 @@ public class VeuRadarPlugin extends Plugin {
                 am.setBluetoothScoOn(false);
                 am.stopBluetoothSco();
             }
-            am.setMode(AudioManager.MODE_NORMAL);
+            if (modeNostre) am.setMode(AudioManager.MODE_NORMAL);
+            modeNostre = false;
         } catch (RuntimeException ignored) { }
     }
 

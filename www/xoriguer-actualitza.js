@@ -12,6 +12,8 @@
 // Ús a l'app:
 //   XActualitza.inicia({ app: 'pdf', versio: VERSIO });       // a l'arrencada (confirma que la versió funciona)
 //   XActualitza.inicia({ app: 'xiu', versio: VERSIO, url: 'https://.../versio.json' });   // versio.json en un altre lloc
+//   XActualitza.inicia({ app: 'mapes', versio: VERSIO, sola: true, ocupada: () => !!nav });   // s'actualitza sola en obrir-se (sense preguntar),
+//                                                                // però mai mentre ocupada() és cert (p. ex. a mitja ruta)
 //   if (await XActualitza.comprova(manual)) return;            // a «Busca actualitzacions»; false = no és l'app d'Android
 (function () {
   'use strict';
@@ -19,10 +21,11 @@
   const natiu = !!(C && C.isNativePlatform && C.isNativePlatform() && C.getPlatform && C.getPlatform() === 'android');
   // el connector natiu: amb @capacitor/core (registerPlugin) o el que exporta l'app d'Android a Capacitor.Plugins
   const P = !natiu ? null : (C.Plugins && C.Plugins.XoriguerActualitza) || (C.registerPlugin ? C.registerPlugin('XoriguerActualitza') : null);
-  let APP = '', VERSIO = '0', URL_VERSIO = '', iniciat = null, mirant = false, darrera = 0;
+  let APP = '', VERSIO = '0', URL_VERSIO = '', iniciat = null, mirant = false, darrera = 0, SOLA = false, OCUPADA = null;
 
   const TXT = {
     ca: {
+      sola: 'Actualitzant a la versió {v}…',
       buscant: 'Buscant actualitzacions…', darrera: 'Ja tens la darrera versió ({v}).', error: "No s'ha pogut comprovar. Tens connexió a Internet?",
       titolWeb: 'Hi ha una actualització', web: 'Hi ha la versió {v} (tu tens la {a}). S\'aplica en uns segons, sense reinstal·lar res i sense perdre res.',
       actualitza: 'Actualitza ara', tard: 'Més tard', baixant: 'Baixant… {p}', aplicant: 'Aplicant…', errBaixa: "No s'ha pogut baixar l'actualització. Torna-ho a provar més tard.",
@@ -30,6 +33,7 @@
       baixaApk: "Baixa l'app", fet: 'Actualitzat a la versió {v}.', d: 'Tancar', nou: "Què hi ha de nou", boto: 'Busca actualitzacions',
     },
     es: {
+      sola: 'Actualizando a la versión {v}…',
       buscant: 'Buscando actualizaciones…', darrera: 'Ya tienes la última versión ({v}).', error: 'No se ha podido comprobar. ¿Tienes conexión a Internet?',
       titolWeb: 'Hay una actualización', web: 'Hay la versión {v} (tú tienes la {a}). Se aplica en unos segundos, sin reinstalar nada y sin perder nada.',
       actualitza: 'Actualizar ahora', tard: 'Más tarde', baixant: 'Descargando… {p}', aplicant: 'Aplicando…', errBaixa: 'No se ha podido descargar la actualización. Vuelve a probarlo más tarde.',
@@ -37,6 +41,7 @@
       baixaApk: 'Descargar la app', fet: 'Actualizado a la versión {v}.', d: 'Cerrar', nou: "Novedades", boto: 'Buscar actualizaciones',
     },
     fr: {
+      sola: 'Mise à jour vers la version {v}…',
       buscant: 'Recherche de mises à jour…', darrera: 'Vous avez déjà la dernière version ({v}).', error: "Impossible de vérifier. Êtes-vous connecté à Internet ?",
       titolWeb: 'Une mise à jour est disponible', web: "La version {v} est disponible (vous avez la {a}). Elle s'applique en quelques secondes, sans rien réinstaller ni rien perdre.",
       actualitza: 'Mettre à jour', tard: 'Plus tard', baixant: 'Téléchargement… {p}', aplicant: 'Application…', errBaixa: 'Impossible de télécharger la mise à jour. Réessayez plus tard.',
@@ -44,6 +49,7 @@
       baixaApk: "Télécharger l'app", fet: 'Mis à jour vers la version {v}.', d: 'Fermer', nou: "Nouveautés", boto: 'Rechercher des mises à jour',
     },
     en: {
+      sola: 'Updating to version {v}…',
       buscant: 'Checking for updates…', darrera: 'You already have the latest version ({v}).', error: "Couldn't check. Are you connected to the Internet?",
       titolWeb: 'An update is available', web: 'Version {v} is available (you have {a}). It installs in a few seconds, without reinstalling anything or losing anything.',
       actualitza: 'Update now', tard: 'Later', baixant: 'Downloading… {p}', aplicant: 'Applying…', errBaixa: "Couldn't download the update. Please try again later.",
@@ -96,6 +102,7 @@
 .xact-b button.p{background:linear-gradient(135deg,#FFA82E,#F2650F);color:#1E2A3B;font-weight:700}
 .xact-barra{height:8px;border-radius:8px;background:#31405A;overflow:hidden;margin:0 0 14px}
 .xact-c [hidden]{display:none!important}
+.xact-sola{position:fixed;left:50%;top:calc(12px + env(safe-area-inset-top,0px));transform:translateX(-50%);z-index:2147483000;background:#27354A;color:#F6EFE2;border:1px solid #41506A;border-radius:999px;padding:8px 16px;font:15px/1.3 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.3);pointer-events:none}
 .xact-barra i{display:block;height:100%;width:0;background:linear-gradient(90deg,#FFA82E,#F2650F);transition:width .2s}`;
     document.head.appendChild(s);
   }
@@ -182,6 +189,26 @@
     ], millores(j));
   }
 
+  // s'actualitza sola (opció sola): baixa en segon pla i aplica, mai mentre l'app està ocupada (a mitja ruta)
+  const espera = async () => { while (OCUPADA && OCUPADA()) await new Promise((r) => setTimeout(r, 30000)); };
+  async function actualitzaSola(j) {
+    await espera();
+    estil();
+    const av = document.createElement('div');
+    av.className = 'xact-sola';
+    av.textContent = t('sola', { v: j.web });
+    document.body.appendChild(av);
+    try {
+      const { cami } = await P.baixa({ url: j.web_zip, sha256: j.web_sha256 || '', versio: j.web, app: APP, firma: j.web_firma || '', apkMin: j.apk_min || 0 });
+      if (OCUPADA && OCUPADA()) { av.hidden = true; await espera(); av.hidden = false; }
+      ls.set('acabaDActualitzar', j.web);
+      ls.set('nou', millores(j));
+      await P.aplica({ cami, versio: j.web });   // la pàgina es torna a carregar sola i diu què hi ha de nou
+    } catch {
+      av.remove();   // ho tornarà a provar la propera vegada que s'obri
+    }
+  }
+
   async function demanaApk(j) {
     const v = await dialeg(t('titolApk'), t('apk', { v: j.versio || '' }), [
       { text: t('tard'), valor: 'tard' },
@@ -224,10 +251,12 @@
     // «Més tard» només val fins que es torna a obrir l'app: llavors torna a avisar
     if (webNova) {
       diu('');
-      await actualitzaWeb(j);
-    } else if (apkNova && (j.apk_min || 0) > (info.apkCodi || 0)) {
-      // la part web nova necessita una APK nova
+      if (SOLA && !manual) await actualitzaSola(j);
+      else await actualitzaWeb(j);
+    } else if (apkNova && ((j.apk_min || 0) > (info.apkCodi || 0) || SOLA)) {
+      // la part web nova necessita una APK nova (o l'app vol saber-ho sempre: opció sola)
       diu('');
+      if (SOLA && !manual) await espera();
       await demanaApk(j);
     } else if (apkNova && manual) {
       diu('');
@@ -241,7 +270,9 @@
   async function inicia(o) {
     APP = o.app;
     VERSIO = String(o.versio);
-    URL_VERSIO = o.url || '';   // opcional: un versio.json que no és a xoriguer.dev (p. ex. XIU, a GitHub Pages)
+    URL_VERSIO = o.url || '';
+    SOLA = !!o.sola;
+    OCUPADA = typeof o.ocupada === 'function' ? o.ocupada : null;   // opcional: un versio.json que no és a xoriguer.dev (p. ex. XIU, a GitHub Pages)
     if (!P) return;
     iniciat = (async () => {
       try {
@@ -255,7 +286,9 @@
       const fet = ls.get('acabaDActualitzar', '');
       if (fet) {
         ls.set('acabaDActualitzar', '');
-        if (fet === VERSIO) dialeg(t('fet', { v: VERSIO }), '', [{ text: 'OK', primari: true, valor: 'ok' }]);
+        const nou = ls.get('nou', '');
+        ls.set('nou', '');
+        if (fet === VERSIO) dialeg(t('fet', { v: VERSIO }), '', [{ text: 'OK', primari: true, valor: 'ok' }], nou);
       }
     })();
     setTimeout(() => comprova(false), 3000);
