@@ -9,7 +9,8 @@ de 1° al camp, i més petites on n'hi ha molts (fins a 1/32° al centre de Madr
 
 Deixa a eines/llocs/:
     index.json                 {"versio", "zones": ["z_x_y", ...]}  (z = divisions per grau: 1, 2, 4… 32)
-    <z_x_y>.tsv.gz             una línia per lloc: nom, adreça, poble, categoria, lon, lat
+    <z_x_y>.tsv.gz             una línia per lloc: nom, adreça, poble, categoria, lon, lat, telèfon, web
+                               (les dues darreres, des del 18/12/2026, per a la fitxa del lloc; les apps velles no les llegeixen)
 Les puja puja_llocs.py al bucket R2 xoriguer-baixades (mapes/llocs/) i el Worker les serveix a /api/mapes/llocs/<zona>.
 """
 import gzip
@@ -47,7 +48,7 @@ def main():
     print('Overture', versio, '…')
     files = c.sql(f"""
         SELECT names.primary, addresses[1].freeform, addresses[1].locality, basic_category,
-               round((bbox.xmin + bbox.xmax) / 2, 5), round((bbox.ymin + bbox.ymax) / 2, 5)
+               round((bbox.xmin + bbox.xmax) / 2, 5), round((bbox.ymin + bbox.ymax) / 2, 5), phones[1], websites[1]
         FROM read_parquet('s3://overturemaps-us-west-2/release/{versio}/theme=places/type=place/*', hive_partitioning=1)
         WHERE ((bbox.xmin BETWEEN -9.6 AND 4.5 AND bbox.ymin BETWEEN 35.8 AND 43.95)
                OR (bbox.xmin BETWEEN -18.3 AND -13.3 AND bbox.ymin BETWEEN 27.5 AND 29.5))
@@ -75,8 +76,8 @@ def main():
     for (x, y), ll in arrel.items():
         for (z, zx, zy), part in parteix(ll, 1, x, y):
             clau = f'{z}_{zx}_{zy}'
-            text = ''.join('\t'.join([neteja(a), neteja(b), neteja(cc), neteja(d), f'{e:.5f}', f'{f:.5f}']) + '\n'
-                           for a, b, cc, d, e, f in part)
+            text = ''.join('\t'.join([neteja(a), neteja(b), neteja(cc), neteja(d), f'{e:.5f}', f'{f:.5f}', neteja(t), neteja(w)]).rstrip('\t') + '\n'
+                           for a, b, cc, d, e, f, t, w in part)
             (SORT / f'{clau}.tsv.gz').write_bytes(gzip.compress(text.encode('utf-8'), 9))
             zones.append(clau)
             total += (SORT / f'{clau}.tsv.gz').stat().st_size

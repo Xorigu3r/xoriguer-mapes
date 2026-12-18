@@ -2,7 +2,7 @@
 import * as maplibregl from './vendor/maplibre-gl.mjs';
 import { estil, posaEscuts, RUTA } from './estil.js';
 
-export const VERSIO = '0.8.28';
+export const VERSIO = '0.8.30';
 const NAV = window.NAV, I18N = window.I18N;
 const T_ = (s, v) => I18N.t(s, v);
 const $ = (s) => document.querySelector(s);
@@ -617,7 +617,8 @@ async function cercaPhoton(q, c) {
     const p = f.properties || {}, [lon, lat] = f.geometry.coordinates;
     const carrer = p.street ? `${p.street}${p.housenumber ? ' ' + p.housenumber : ''}` : '';
     const on = [carrer !== p.name ? carrer : '', p.city || p.town || p.village, p.county || p.state, p.country].filter(Boolean).filter((x, i, a) => a.indexOf(x) === i && x !== p.name).slice(0, 3).join(', ');
-    return { lon, lat, nom: p.name || carrer || on, lloc: on, tipus: p.osm_key === 'place' ? p.osm_value : p.osm_key === 'boundary' ? 'admin' : '', ordre };
+    return { lon, lat, nom: p.name || carrer || on, lloc: on, tipus: p.osm_key === 'place' ? p.osm_value : p.osm_key === 'boundary' ? 'admin' : '', ordre,
+      osm: p.osm_type && p.osm_id ? { N: 'node', W: 'way', R: 'relation' }[p.osm_type] + '(' + p.osm_id + ')' : '' };
   });
 }
 async function cercaNominatim(q, c) {
@@ -670,13 +671,16 @@ async function ambPortals(q, c, llocs) {
    (eines/llocs_overture.py) les serveix el Worker; cada zona es baixa un cop i es desa al mòbil (Cache API), i després
    també es pot cercar sense connexió. */
 const llocsUrl = () => API_MAPES + '/llocs/';   // API_MAPES es defineix més avall
+// 0.8.30: les zones porten el telèfon i la web; les desades d'abans no, i les zones desades no es tornen a baixar mai
+const CAU_LLOCS = 'xm-llocs2';
+globalThis.caches?.delete('xm-llocs').catch(() => {});
 let llocsIdx = null, llocsIdxP = null;
 const llocsZones = new Map();
 const normaCerca = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñç ]+/g, ' ').replace(/\s+/g, ' ').trim();
 async function llocsGet(nom) {
   const url = llocsUrl() + nom;
   let cau = null;
-  try { cau = await caches.open('xm-llocs'); const r = await cau.match(url); if (r && nom !== 'index.json') return r.text(); } catch {}
+  try { cau = await caches.open(CAU_LLOCS); const r = await cau.match(url); if (r && nom !== 'index.json') return r.text(); } catch {}
   try {
     const r = await fetch(url, { signal: AbortSignal.timeout(12000) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -697,8 +701,8 @@ function llocsIndex() {
 async function llocsZona(clau) {
   if (llocsZones.has(clau)) return llocsZones.get(clau);
   const p = llocsGet(clau).then((t) => t.split('\n').filter(Boolean).map((l) => {
-    const [nom, adr, poble, cat, lon, lat] = l.split('\t');
-    return { nom, adr, poble, cat, lon: +lon, lat: +lat, n: normaCerca(nom) };
+    const [nom, adr, poble, cat, lon, lat, tel, web] = l.split('\t');
+    return { nom, adr, poble, cat, lon: +lon, lat: +lat, n: normaCerca(nom), tel: tel || '', web: web || '' };
   }));
   llocsZones.set(clau, p);
   p.catch(() => llocsZones.delete(clau));
@@ -727,7 +731,23 @@ async function cercaOverture(q, c) {
     res.push({ l, d, pes: (l.n.startsWith(toks[0]) ? 2 : 0) + (l.n === toks.join(' ') ? 2 : 0) });
   }
   res.sort((a, b) => b.pes - a.pes || a.d - b.d);
-  return res.slice(0, 5).map(({ l }) => ({ nom: l.nom, lloc: [l.adr, l.poble].filter(Boolean).join(', '), lon: l.lon, lat: l.lat, overture: true }));
+  return res.slice(0, 5).map(({ l }) => ({ nom: l.nom, lloc: [l.adr, l.poble].filter(Boolean).join(', '), lon: l.lon, lat: l.lat, overture: true, tel: l.tel, web: l.web }));
+}
+/** El mateix lloc a Overture (telèfon i web de molts hotels, farmàcies, cinemes, restaurants... que OpenStreetMap no té):
+ *  el que es diu igual o gairebé a menys de 150 m. */
+async function overtureLloc(l) {
+  if (l.overture) return l;
+  const idx = await llocsIndex();
+  const claus = [...idx.zones].filter((k) => { const [z, x, y] = k.split('_').map(Number); return l.lon >= x / z && l.lon < (x + 1) / z && l.lat >= y / z && l.lat < (y + 1) / z; });
+  const nq = normaCerca(l.nom), toks = nq.split(' ').filter((t) => t.length > 2 && !['hotel', 'hostal', 'restaurant', 'farmacia', 'cinema', 'cines', 'bar'].includes(t));
+  let millor = null, dm = 150;
+  for (const k of claus) for (const o of await llocsZona(k).catch(() => [])) {
+    if (!o.tel && !o.web) continue;
+    const d = NAV.dist([l.lon, l.lat], [o.lon, o.lat]);
+    if (d >= dm) continue;
+    if (o.n === nq || (toks.length && toks.every((t) => o.n.includes(t))) || semblant(o.n, nq)) { millor = o; dm = d; }
+  }
+  return millor;
 }
 /* Ciutats i pobles primer: si busques «Lleida» o «Zaragoza», la ciutat va davant dels carrers, botigues i bars que es diuen
    igual i són a prop (abans s'ordenava tot per distància i la ciutat quedava l'última o fora de la llista). */
@@ -1010,8 +1030,145 @@ async function previsio(lloc) {
   $('#x-panorama').setAttribute('aria-pressed', String(opc.panorama));
   tancaProposta(); apagaXip();
   desti.setLngLat([lloc.lon, lloc.lat]).addTo(map);
+  pintaFitxa(lloc);
   treuLlocs(); document.querySelectorAll('.pestanya').forEach((b) => b.setAttribute('aria-selected', 'false'));
   await recalculaPrev();
+}
+/* -------------------- Fitxa del lloc (com la de Google Maps, amb dades obertes) --------------------
+   D'OpenStreetMap, per Nominatim (el seu cercador oficial, amb les dades extra): horari, telèfon, web, estrelles dels hotels
+   i la foto (Wikimedia Commons, directament o per Wikidata). Les puntuacions i ressenyes de Google no es poden fer servir
+   fora del seu mapa. (Overpass no: sovint està saturat.) */
+const cauFitxa = new Map();
+const etiquetesNomi = (r) => r ? { ...(r.extratags || {}), name: r.name, ...(r.category === 'tourism' ? { tourism: r.type } : {}) } : null;
+/** Les dades d'OpenStreetMap del lloc: pel número (si ve del cercador) o el que es diu igual a menys de 80 m. */
+async function etiquetesLloc(l) {
+  const clau = l.osm || `${(+l.lat).toFixed(5)},${(+l.lon).toFixed(5)},${l.nom}`;
+  if (cauFitxa.has(clau)) return cauFitxa.get(clau);
+  const p = (async () => {
+    const m = /^(node|way|relation)\((\d+)\)$/.exec(l.osm || '');
+    if (m) {
+      const j = await json(`https://nominatim.openstreetmap.org/lookup?osm_ids=${m[1][0].toUpperCase()}${m[2]}&format=jsonv2&extratags=1&accept-language=${I18N.llengua}`, {}, 9000);
+      if (j?.[0]) return etiquetesNomi(j[0]);
+    }
+    const dg = 0.0008, dl = dg / Math.cos(l.lat * Math.PI / 180);
+    const vb = [l.lon - dl, l.lat + dg, +l.lon + dl, l.lat - dg].map((x) => (+x).toFixed(5)).join(',');
+    const j = await json(`https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(l.nom)}&viewbox=${vb}&bounded=1&format=jsonv2&extratags=1&limit=3&accept-language=${I18N.llengua}`, {}, 9000);
+    const r = (j || []).sort((a, b) => NAV.dist([l.lon, l.lat], [+a.lon, +a.lat]) - NAV.dist([l.lon, l.lat], [+b.lon, +b.lat]))[0];
+    return etiquetesNomi(r);
+  })();
+  cauFitxa.set(clau, p); p.catch(() => cauFitxa.delete(clau));
+  if (cauFitxa.size > 60) cauFitxa.delete(cauFitxa.keys().next().value);
+  return p;
+}
+/** Adreça d'una foto petita de Wikimedia Commons (de les etiquetes wikimedia_commons, image o wikidata). */
+async function fotoLloc(t) {
+  const fp = (f) => `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(f.replace(/^File:/i, ''))}?width=640`;
+  if (/^File:/i.test(t.wikimedia_commons || '')) return fp(t.wikimedia_commons);
+  const im = t.image || '';
+  if (/^https:\/\/(upload|commons)\.wikimedia\.org\//.test(im)) {
+    const m = /\/File:([^?#]+)/.exec(im) || /\/([^/]+\.(?:jpe?g|png|webp))$/i.exec(im);
+    return m ? fp(decodeURIComponent(m[1])) : null;
+  }
+  if (/^Q\d+$/.test(t.wikidata || '')) {
+    try {
+      const j = await json(`https://www.wikidata.org/wiki/Special:EntityData/${t.wikidata}.json`, {}, 8000);
+      const f = j.entities?.[t.wikidata]?.claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+      if (f) return fp(f);
+    } catch {}
+  }
+  return null;
+}
+/* Horari (opening_hours d'OpenStreetMap): les formes de sempre («Mo-Fr 09:00-14:00,17:00-20:00; Sa 10:00-14:00», «24/7»,
+   «off»). Si és d'una altra mena (festius, mesos, setmanes...), es mostra tal com és, sense dir si és obert. */
+const DIES_OH = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+function llegeixHorari(oh) {
+  oh = String(oh || '').trim();
+  if (!oh) return null;
+  if (oh === '24/7') return Array.from({ length: 7 }, () => [[0, 1440]]);
+  const set = Array.from({ length: 7 }, () => null);
+  for (let regla of oh.split(';').map((x) => x.trim()).filter(Boolean)) {
+    if (/^PH\b/.test(regla) || /\bPH\b/.test(regla) && !/^(Mo|Tu|We|Th|Fr|Sa|Su)/.test(regla)) continue;   // festius: no se sap quins són
+    regla = regla.replace(/,\s*PH\b/g, '').replace(/\bPH\s*,\s*/g, '');
+    const m = /^((?:(?:Mo|Tu|We|Th|Fr|Sa|Su)(?:-(?:Mo|Tu|We|Th|Fr|Sa|Su))?)(?:\s*,\s*(?:Mo|Tu|We|Th|Fr|Sa|Su)(?:-(?:Mo|Tu|We|Th|Fr|Sa|Su))?)*)?\s*(.*)$/.exec(regla);
+    if (!m) return null;
+    const dies = new Set();
+    if (m[1]) for (const tros of m[1].split(',').map((x) => x.trim())) {
+      const [a, b] = tros.split('-').map((x) => DIES_OH.indexOf(x));
+      if (b == null || b < 0) dies.add(a); else for (let i = a; ; i = (i + 1) % 7) { dies.add(i); if (i === b) break; }
+    } else for (let i = 0; i < 7; i++) dies.add(i);
+    const hores = m[2].trim();
+    let trams;
+    if (/^(off|closed)$/i.test(hores)) trams = [];
+    else if (/^\d{1,2}:\d{2}-\d{1,2}:\d{2}(\s*,\s*\d{1,2}:\d{2}-\d{1,2}:\d{2})*$/.test(hores)) {
+      trams = hores.split(',').map((x) => x.trim().split('-').map((h) => { const [hh, mm] = h.split(':').map(Number); return hh * 60 + mm; }))
+        .map(([a, b]) => [a, b <= a ? b + 1440 : b]);
+    } else return null;
+    for (const d of dies) set[d] = trams;
+  }
+  return set.map((x) => x || []);
+}
+const hhmm = (m) => { m %= 1440; return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`; };
+/** { obert, text } d'ara mateix, i les línies de la setmana. */
+function estatHorari(set, ara = new Date()) {
+  const dia = (ara.getDay() + 6) % 7, min = ara.getHours() * 60 + ara.getMinutes();
+  const ahir = set[(dia + 6) % 7].some(([a, b]) => b > 1440 && min < b - 1440);
+  const tram = set[dia].find(([a, b]) => min >= a && min < b);
+  if (tram || ahir) {
+    if (tram && tram[0] === 0 && tram[1] >= 1440) return { obert: true, text: T_('Obert 24 hores') };
+    const fi = tram ? tram[1] : set[(dia + 6) % 7].find(([, y]) => y > 1440 && min < y - 1440)[1] - 1440;
+    return { obert: true, text: T_('Tanca a les {h}', { h: hhmm(fi) }) };
+  }
+  const despres = set[dia].find(([a]) => a > min);
+  if (despres) return { obert: false, text: T_('Obre a les {h}', { h: hhmm(despres[0]) }) };
+  for (let k = 1; k <= 7; k++) {
+    const d = (dia + k) % 7, t = set[d][0];
+    if (t) return { obert: false, text: T_('Obre {dia} a les {h}', { dia: k === 1 ? T_('demà') : nomDia(d), h: hhmm(t[0]) }) };
+  }
+  return { obert: false, text: '' };
+}
+const nomDia = (d) => new Date(2024, 0, 1 + d).toLocaleDateString(LOC(), { weekday: 'long' });   // 1/1/2024 era dilluns
+let fitxaN = 0;
+async function pintaFitxa(l) {
+  const n = ++fitxaN, box = $('#prev-fitxa');
+  box.hidden = true; box.innerHTML = '';
+  const acc = (ic, txt, fer, cls = '') => ({ ic, txt, fer, cls });
+  const accions = [acc('↗', T_('Comparteix'), () => comparteixText(`${l.nom}${l.lloc ? ', ' + l.lloc : ''}\nhttps://www.openstreetmap.org/?mlat=${(+l.lat).toFixed(5)}&mlon=${(+l.lon).toFixed(5)}#map=18/${(+l.lat).toFixed(5)}/${(+l.lon).toFixed(5)}`, l.nom))];
+  const pinta = (t, foto) => {
+    if (n !== fitxaN || prev?.lloc !== l) return;
+    const a = [...accions];
+    let info = '';
+    if (t) {
+      const tel = (t.phone || t['contact:phone'] || '').split(';')[0].trim(), web = (t.website || t['contact:website'] || t.url || '').split(';')[0].trim();
+      if (tel) a.unshift(acc('📞', T_('Truca'), () => obreExtern('tel:' + tel.replace(/[^\d+]/g, ''))));
+      if (/^https?:\/\//i.test(web)) a.splice(tel ? 1 : 0, 0, acc('🌐', T_('Web'), () => obreExtern(web)));
+      const hotel = ['hotel', 'motel', 'guest_house', 'hostel', 'apartment', 'chalet'].includes(t.tourism);
+      if (hotel) a.push(acc('€', T_('Mira preus'), () => obreExtern(`https://www.booking.com/searchresults.html?ss=${encodeURIComponent([t.name || l.nom, t['addr:city'] || l.lloc?.split(',')[0] || ''].filter(Boolean).join(' '))}`), 'preus'));
+      const est = parseInt(t.stars, 10);
+      if (est >= 1 && est <= 5) info += `<span class="f-estrelles" aria-label="${esc(T_('{n} estrelles', { n: est }))}">${'★'.repeat(est)}</span>`;
+      const set = llegeixHorari(t.opening_hours);
+      if (set) {
+        const e = estatHorari(set);
+        info += `<span class="${e.obert ? 'f-obert' : 'f-tancat'}">${esc(e.obert ? T_('Obert') : T_('Tancat'))}</span>${e.text ? `<span>${esc(e.text)}</span>` : ''}<button class="f-mes">${esc(T_('Horari'))} ▾</button>`;
+        const avui = (new Date().getDay() + 6) % 7;
+        info += `<div class="f-horari" hidden>${set.map((tr, d) => `<span class="${d === avui ? 'avui' : ''}">${esc(nomDia(d))}</span><span class="${d === avui ? 'avui' : ''}">${esc(tr.length ? tr.map(([x, y]) => hhmm(x) + '–' + hhmm(y)).join(', ') : T_('Tancat'))}</span>`).join('')}</div>`;
+      } else if (t.opening_hours) info += `<span>🕘 ${esc(t.opening_hours)}</span>`;
+    }
+    box.innerHTML = `${foto ? `<img class="f-foto" alt="" src="${esc(foto)}" loading="lazy"><small class="f-credit">${esc(T_('Foto: Wikimedia Commons'))}</small>` : ''}${info ? `<div class="f-info">${info}</div>` : ''}<div class="f-accions">${a.map((x, i) => `<button class="f-acc ${x.cls}" data-i="${i}"><span>${x.ic}</span>${esc(x.txt)}</button>`).join('')}</div>`;
+    box.hidden = false;
+    box.querySelector('.f-foto')?.addEventListener('error', (e) => { e.target.nextElementSibling?.remove(); e.target.remove(); });
+    box.querySelector('.f-mes')?.addEventListener('click', () => { const h = box.querySelector('.f-horari'); h.hidden = !h.hidden; });
+    box.querySelectorAll('.f-acc').forEach((b) => b.addEventListener('click', () => a[+b.dataset.i].fer()));
+  };
+  pinta(null, null);   // de seguida, els botons que no depenen de res
+  if (l.tipus in PES_POBLE) return;   // d'un poble no cal fitxa
+  if (!navigator.onLine) { const ov = await overtureLloc(l).catch(() => null); if (ov) pinta({ phone: ov.tel, website: ov.web }, null); return; }
+  const [osm, ov] = await Promise.all([etiquetesLloc(l).catch(() => null), overtureLloc(l).catch(() => null)]);
+  let t = osm;
+  if (ov && !(osm?.phone || osm?.['contact:phone'])) t = { ...(t || {}), phone: ov.tel };
+  if (ov && !(t?.website || t?.['contact:website'] || t?.url) && ov.web) t = { ...(t || {}), website: ov.web };
+  if (ov && !t?.tourism && /hotel|motel|hostel|guest_house|bed_and_breakfast/.test(ov.cat || '')) t = { ...(t || {}), tourism: 'hotel' };
+  pinta(t, null);
+  try { const f = t && (await fotoLloc(t)); if (f) pinta(t, f); } catch {}
 }
 async function recalculaPrev() {
   if (!prev) return;
@@ -1173,7 +1330,30 @@ async function xipsLluny(k, centre) {
   return [];
 }
 function treuXip() { xipN++; for (const m of marquesXip) m.remove(); marquesXip = []; }
-function apagaXip() { treuXip(); xipActiu = ''; document.querySelectorAll('.xip-mapa').forEach((b) => b.setAttribute('aria-pressed', 'false')); }
+function apagaXip() { treuXip(); if (xipActiu === 'pref') { $('#preferits').hidden = true; document.body.classList.remove('prefs-on'); } xipActiu = ''; document.querySelectorAll('.xip-mapa').forEach((b) => b.setAttribute('aria-pressed', 'false')); }
+/** Pestanya «Preferits»: un panell amb una targeta per lloc (Casa, Feina i els preferits), com les rutes de la previsió.
+ *  Tocant la targeta surten les rutes cap allà; «Ves» hi va directament. */
+function pintaPref() {
+  treuXip();
+  const llista = [...(LLOCS.casa ? [{ ...LLOCS.casa, ic: '🏠', color: '#0A7AFF', titol: T_('Casa') }] : []),
+    ...(LLOCS.feina ? [{ ...LLOCS.feina, ic: '💼', color: '#8E8E93', titol: T_('Feina') }] : []),
+    ...LLOCS.pref.map((l) => { const c = CATS_DESA[l.cat] || CATS_DESA.lloc; return { ...l, ic: c[0], color: c[2], titol: l.nom }; })];
+  const aqui = jo ? [jo.lon, jo.lat] : map.getCenter().toArray();
+  const box = $('#pref-llista');
+  box.innerHTML = llista.length ? llista.map((x, i) => {
+    const d = NAV.dist(aqui, [x.lon, x.lat]);
+    const det = [x.titol !== x.nom ? x.nom : '', x.lloc, T_('a {d}', { d: NAV.distText(d, LOC()) })].filter(Boolean).join(' · ');
+    return `<div class="ruta-t pref-t" data-i="${i}"><span class="cat-ic" style="background:${x.color}">${x.ic}</span><div class="rt-text"><b>${esc(x.titol)}</b><small>${esc(det)}</small></div><button class="go" data-i="${i}">${esc(T_('Ves'))}</button></div>`;
+  }).join('') : `<div class="pref-buit">${esc(T_('Encara no tens preferits: busca un lloc i, a la ruta, toca ☆ per desar-lo.'))}</div>`;
+  box.querySelectorAll('.pref-t').forEach((el) => el.addEventListener('click', (e) => {
+    const x = llista[+el.dataset.i], l = { lon: x.lon, lat: x.lat, nom: x.nom, lloc: x.lloc || '' };
+    tancaPref();
+    if (e.target.closest('.go')) vesDirecte(l); else previsio(l);
+  }));
+  $('#preferits').hidden = false; document.body.classList.add('prefs-on');
+}
+function tancaPref() { $('#preferits').hidden = true; document.body.classList.remove('prefs-on'); if (xipActiu === 'pref') apagaXip(); }
+$('#b-tanca-pref').addEventListener('click', tancaPref);
 async function pintaXip() {
   const k = xipActiu, n = ++xipN, c = XIPS[k];
   if (!k) return;
@@ -1235,13 +1415,14 @@ document.querySelectorAll('.xip-mapa').forEach((b) => b.addEventListener('click'
   const k = b.dataset.x;
   if (xipActiu === k) { apagaXip(); return; }
   apagaXip(); xipActiu = k; xipAmplia = 0; xipLluny = null; b.setAttribute('aria-pressed', 'true');
+  if (k === 'pref') { pintaPref(); return; }
   // Els llocs del mapa només hi són tots de prop: si el mapa és lluny, s'hi acosta primer
   if (map.getZoom() < 14 && !XIPS[k].gas) { map.easeTo({ zoom: 14.5, duration: 500 }); await Promise.race([new Promise((r) => map.once('idle', r)), espera(6000)]); }
   else if (map.getZoom() < 11 && XIPS[k].gas) { map.easeTo({ zoom: 12.5, duration: 500 }); await Promise.race([new Promise((r) => map.once('idle', r)), espera(6000)]); }
   if (xipActiu === k) pintaXip();
 }));
 let xipT = 0;
-map.on('moveend', () => { if (xipActiu && !nav) { clearTimeout(xipT); xipT = setTimeout(pintaXip, 350); } });
+map.on('moveend', () => { if (xipActiu && xipActiu !== 'pref' && !nav) { clearTimeout(xipT); xipT = setTimeout(pintaXip, 350); } });
 
 /* -------------------- Previsió: zones de baixes emissions i obres o talls a la ruta -------------------- */
 /** Llocs a evitar: els talls coneguts de la ruta. (Evitar les zones de baixes emissions no es pot: el servidor públic de
@@ -1876,6 +2057,12 @@ function obrePassos() {
 }
 $('#b-passos').addEventListener('click', obrePassos);
 $('#b-passos-prev').addEventListener('click', obrePassos);
+/* Obre fora de Mapes el telèfon, la web del lloc o Booking (a l'app que toca o al navegador). */
+function obreExtern(url) {
+  if (NATIU) location.href = url;   // Capacitor obre les adreces externes amb l'app que toca
+  else window.open(url, '_blank', 'noopener');
+}
+
 const tancaPassos = () => { $('#passos').hidden = true; if (prev && !nav) $('#previsio').hidden = false; };
 $('#b-tanca-passos').addEventListener('click', tancaPassos);
 $('#passos-llista').addEventListener('click', (e) => {
@@ -4056,6 +4243,6 @@ if (COTXE) {
 }
 
 // Per provar al navegador: XM.posicio(lon, lat, kmh, rumb) simula una posició del GPS.
-window.XM = { missatge: missatgeNou, get WA() { return WA; }, habitual: () => comprovaHabitual(true), destiHabitual, map, posicio: (lon, lat, kmh = 50, rumb = 0) => { jo = { lon, lat, vel: kmh / 3.6, rumb, acc: 5, t: Date.now() }; novaPosicio(jo); }, get nav() { return nav; }, get sim() { return sim; }, get prev() { return prev; },
+window.XM = { llegeixHorari, estatHorari, missatge: missatgeNou, get WA() { return WA; }, habitual: () => comprovaHabitual(true), destiHabitual, map, posicio: (lon, lat, kmh = 50, rumb = 0) => { jo = { lon, lat, vel: kmh / 3.6, rumb, acc: 5, t: Date.now() }; novaPosicio(jo); }, get nav() { return nav; }, get sim() { return sim; }, get prev() { return prev; },
   previsio, comenca, afegeixParada, cercaParades, AV, get ZBE() { return ZBE; }, obreUbicacio, ordreVeu, provaAlternativa, avisVel, get exces() { return { excesDes, excesDit, silenci }; } };
 gps();

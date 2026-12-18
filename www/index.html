@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <!-- CSP: només codi de l'app. Mapa (OpenFreeMap), rutes i límits (Valhalla, FOSSGIS), cerca de llocs (Photon, Nominatim),
        preus de les gasolineres (Ministeri), obres i talls (SCT, DGT: a l'APK pel client HTTP natiu), seguiment en directe (api.xoriguer.dev) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' blob: data: https://tiles.openfreemap.org https://valhalla1.openstreetmap.de https://photon.komoot.io https://nominatim.openstreetmap.org https://www.cartociudad.es https://energia.serviciosmin.gob.es https://www.gencat.cat https://nap.dgt.es https://api.open-meteo.com https://api.xoriguer.dev https://xoriguer.dev https://xorigu3r.github.io https://www.ign.es https://server.arcgisonline.com; media-src 'none'; frame-src 'none'; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://commons.wikimedia.org https://upload.wikimedia.org https://thumb.wikimedia.org; font-src 'self' data:; connect-src 'self' blob: data: https://tiles.openfreemap.org https://valhalla1.openstreetmap.de https://photon.komoot.io https://nominatim.openstreetmap.org https://www.cartociudad.es https://energia.serviciosmin.gob.es https://www.gencat.cat https://nap.dgt.es https://api.open-meteo.com https://api.xoriguer.dev https://xoriguer.dev https://xorigu3r.github.io https://www.ign.es https://server.arcgisonline.com https://www.wikidata.org; media-src 'none'; frame-src 'none'; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <meta name="theme-color" content="#1E2A3B">
   <title>Xoriguer Mapes</title>
@@ -25,6 +25,7 @@
       <button id="b-ajustos" class="b-ajustos" aria-label="Ajustos">⚙</button>
     </div>
     <div id="xips-mapa" class="xips-mapa" role="toolbar">
+      <button class="xip-mapa" data-x="pref" aria-pressed="false"><span class="poi-ic pref"></span><span>Preferits</span></button>
       <button class="xip-mapa" data-x="menjar" aria-pressed="false"><span class="poi-ic menjar"></span><span>Restaurants</span></button>
       <button class="xip-mapa" data-x="dormir" aria-pressed="false"><span class="poi-ic dormir"></span><span>Hotels</span></button>
       <button class="xip-mapa" data-x="gas" aria-pressed="false"><span class="poi-ic gas"></span><span>Gasolineres</span></button>
@@ -52,6 +53,14 @@
   </div>
 
   <!-- ================= Previsió de la ruta (com Apple Maps: rutes amb «Ves» i llocs a prop) ================= -->
+  <!-- Preferits: panell amb una targeta per lloc (com les rutes de la previsió) -->
+  <div id="preferits" class="flota panell" hidden>
+    <div class="pan-cap">
+      <button id="b-tanca-pref" class="enrere" aria-label="Tanca"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="pan-titol"><div class="pan-nom">Preferits</div><div class="pan-lloc">Toca un lloc per veure les rutes, o «Ves» per anar-hi</div></div>
+    </div>
+    <div class="pan-cos"><div id="pref-llista" class="rutes"></div></div>
+  </div>
   <div id="previsio" class="flota panell" hidden>
     <div class="pan-cap">
       <button id="b-tanca-prev" class="enrere" aria-label="Tanca"><svg viewBox="0 0 24 24"><path d="M15 4 L7 12 L15 20" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -60,6 +69,7 @@
       <button id="b-desa" class="b-desa" aria-label="Desa el lloc">☆</button>
     </div>
     <div class="pan-cos">
+      <div id="prev-fitxa" class="fitxa" hidden></div>
       <div id="rutes" class="rutes"></div>
       <div id="prev-avis" class="pan-avis"></div>
       <div id="prev-extres" class="prev-extres"></div>
