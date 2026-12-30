@@ -1,0 +1,114 @@
+apply plugin: 'com.android.application'
+
+android {
+    ndkVersion "29.0.14206865"   // perquè Gradle tregui els símbols de depuració de les .so (Valhalla: 133 MB → molt menys)
+    namespace = "cat.xoriguer.mapes"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "cat.xoriguer.mapes"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 59
+        versionName "0.9.6"
+        resValue "bool", "de_play", "false"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // Vosk porta biblioteques natives per a 4 arquitectures: només les dels mòbils
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    // Clau de signatura (fora del repo; XoriguerAPKs/plantilla/llancament.py): la de les APK de depuració d'abans
+    def propsXoriguer = new File(System.getProperty("user.home"), "android-tools/claus/depuracio.properties")
+    signingConfigs {
+        xoriguer {
+            if (propsXoriguer.exists()) {
+                def p = new Properties()
+                propsXoriguer.withInputStream { p.load(it) }
+                storeFile file(p['storeFile'])
+                storePassword p['storePassword']
+                keyAlias p['keyAlias']
+                keyPassword p['keyPassword']
+            }
+        }
+    }
+    // Clau de pujada de Google Play (només signa el que es puja; la clau final la guarda Google)
+    def propsPlay = new File(System.getProperty("user.home"), "android-tools/claus/mapes-play.properties")
+    if (propsPlay.exists()) signingConfigs.create('play') {
+        def q = new Properties()
+        propsPlay.withInputStream { q.load(it) }
+        storeFile file(q['storeFile'])
+        storePassword q['storePassword']
+        keyAlias q['keyAlias']
+        keyPassword q['keyPassword']
+    }
+    packaging {
+        jniLibs {
+            // sherpa-onnx: només cal la biblioteca JNI i onnxruntime (no les API de C i C++)
+            excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so']
+            // biblioteques comprimides dins l'APK (es descomprimeixen en instal·lar): l'APK es baixa més ràpid
+            useLegacyPackaging = true
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig propsXoriguer.exists() ? signingConfigs.xoriguer : signingConfigs.debug
+            debuggable false
+            // R8 (16/12/2026): treu el codi de les llibreries que no es fa servir i els recursos sobrers
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        // Google Play (scripts/construeix_play.py → .aab): sense actualitzador propi, sense SMS (src/play/AndroidManifest.xml)
+        play {
+            initWith release
+            matchingFallbacks = ['release']
+            if (propsPlay.exists()) signingConfig signingConfigs.play
+            resValue "bool", "de_play", "true"
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // Veus naturals sense connexió: sherpa-onnx 1.13.8 (Apache-2.0; porta espeak-ng, GPL-3.0) i descomprimir les veus (.tar.bz2)
+    implementation "com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v1.13.8"
+    implementation "org.jetbrains.kotlin:kotlin-stdlib:2.1.21"
+    implementation "org.apache.commons:commons-compress:1.27.1"
+    // Android Auto (plantilles de navegació)
+    implementation "androidx.car.app:app:1.4.0"
+    // «Ei Xoriguer»: reconeixement de la paraula sense internet (Vosk)
+    implementation "com.alphacephei:vosk-android:0.3.47@aar"
+    // Google Play demana biblioteques alineades a 16 KB (obligatori des de l'1/2/2027): la 0.3.47 no ho està
+    playImplementation "com.alphacephei:vosk-android:0.3.75@aar"
+    // Rutes sense connexió: Valhalla dins el mòbil (MIT)
+    implementation "io.github.rallista:valhalla-mobile:0.6.6"
+    implementation "net.java.dev.jna:jna:5.13.0@aar"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

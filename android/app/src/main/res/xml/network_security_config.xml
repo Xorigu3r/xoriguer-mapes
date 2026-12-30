@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- CartoCiudad (IGN) fa servir un certificat de HARICA TLS RSA Root CA 2021, que els Android antics (12 i abans) no porten.
+     Només per a aquest domini s'hi afegeix aquesta arrel (SHA-256 D9:5D:0E:8E:…:7B:1D, la de Mozilla); la resta, com sempre. -->
+<network-security-config>
+    <base-config>
+        <trust-anchors><certificates src="system" /></trust-anchors>
+    </base-config>
+    <domain-config>
+        <domain includeSubdomains="true">cartociudad.es</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/harica_tls_rsa_2021" />
+        </trust-anchors>
+    </domain-config>
+    <!-- Proves: paquets servits des de l'ordinador amb «adb reverse» -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

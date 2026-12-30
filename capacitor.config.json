@@ -1,0 +1,9 @@
+{
+  "appId": "cat.xoriguer.mapes",
+  "appName": "Mapes",
+  "webDir": "www",
+  "android": {
+    "useLegacyBridge": true,
+    "backgroundColor": "#1E2A3B"
+  }
+}
